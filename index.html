@@ -5,6 +5,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Admin Panel — ល្អមែន BW • គ្រប់គ្រងអ្នកប្រើប្រាស់ Credit និង Telegram Webhook</title>
+  <link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23131822'/%3E%3Cpath d='M32 10L50 17V31C50 42.5 42.3 51.4 32 55C21.7 51.4 14 42.5 14 31V17L32 10Z' fill='%23d4af37' fill-opacity='0.22' stroke='%23ffe79a' stroke-width='3'/%3E%3Ctext x='32' y='39' text-anchor='middle' font-size='22'%3E%F0%9F%9B%A1%EF%B8%8F%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -36,7 +38,8 @@
 
         <button type="button" id="btn-refresh-all" class="btn btn-outline btn-sm hidden">
           <span>🔄</span>
-          <span>ទាញទិន្នន័យថ្មី</span>
+          <span class="hide-xs">ទាញទិន្នន័យថ្មី</span>
+          <span class="show-xs">ថ្មី</span>
         </button>
 
         <a id="main-site-link" href="https://laormen-bw.vercel.app/" class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer">
@@ -196,7 +199,7 @@
 
         <!-- Manual Direct Credit Top-up Box -->
         <form id="manual-credit-form" class="manual-credit-box">
-          <div class="manual-credit-title">🪙 ផ្ដល់ Credit ដោយផ្ទាល់តាមលេខទូរស័ព្ទ ឬ ID គណនី</div>
+          <div class="manual-credit-title">💰 ផ្ដល់ Credit ដោយផ្ទាល់តាមលេខទូរស័ព្ទ ឬ ID គណនី</div>
           <div class="manual-credit-grid">
             <div class="form-group">
               <label for="grant-phone-input" class="form-label">លេខទូរស័ព្ទ / Account ID</label>
@@ -590,10 +593,7 @@ export default {
             <h3>📜 កំណត់ត្រាសកម្មភាព Webhook (៣០ ព្រឹត្តិការណ៍ចុងក្រោយ)</h3>
           </div>
           <div class="table-responsive">
-            <table class="admin-table compact-table">
-              <thead>
-                <tr>
-                  <th>ពេលវេលា</th>
+            <table class="admin-table compact-table" id="webhook-logs-table">
                   <th>ទិសដៅ</th>
                   <th>ផ្លូវ (Route)</th>
                   <th>ស្ថានភាព</th>
@@ -619,7 +619,7 @@ export default {
           </div>
         </div>
         <div class="table-responsive">
-          <table class="admin-table compact-table">
+          <table class="admin-table compact-table" id="orders-table">
             <thead>
               <tr>
                 <th>លេខកូដ Order</th>

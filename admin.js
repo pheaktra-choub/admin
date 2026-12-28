@@ -565,7 +565,7 @@
 
         return `
           <tr data-phone="${phoneStr}">
-            <td>
+            <td class="td-user" data-label="ឈ្មោះ &amp; គណនី">
               <div class="user-cell">
                 <div class="user-avatar ${u.isOnline ? "is-online" : ""}">${initial}</div>
                 <div class="user-cell-body">
@@ -577,18 +577,18 @@
                 </div>
               </div>
             </td>
-            <td>
+            <td class="td-status" data-label="ទម្រង់ Online &amp; សកម្មភាព">
               ${onlineHtml}
               ${viewText ? `<div class="view-chip">📍 ${escapeHtml(viewText)}</div>` : ""}
               <div class="view-chip">🕒 ${escapeHtml(lastSeenText)}</div>
             </td>
-            <td>
-              <div class="credit-balance">🪙 ${Number(u.credits || 0).toLocaleString()} Credit</div>
+            <td class="td-credit" data-label="Credit &amp; ប្រភេទប្រើប្រាស់">
+              <div class="credit-balance">💰 ${Number(u.credits || 0).toLocaleString()} Credit</div>
               <div style="margin-top:4px;">${tierBadge}</div>
               <div class="view-chip">📦 ${Number(u.paidOrdersCount || 0)}/${Number(u.totalOrders || 0)} Order បានបង់</div>
               ${u.lastNote ? `<div class="row-note">📝 ${escapeHtml(u.lastNote)}</div>` : ""}
             </td>
-            <td>${grantBoxHtml}</td>
+            <td class="td-actions" data-label="ប្រអប់ផ្ដល់ Credit ដោយផ្ទាល់">${grantBoxHtml}</td>
           </tr>
         `;
       })
@@ -693,11 +693,11 @@
           : `<span class="badge badge-danger">${escapeHtml(log.status || "ERR")}</span>`;
         return `
           <tr>
-            <td>${escapeHtml(formatRelativeTime(log.timestamp))}</td>
-            <td>${dirBadge}</td>
-            <td class="mono-wrap">${escapeHtml(log.route || "-")}</td>
-            <td>${statusBadge}</td>
-            <td class="mono-wrap">${escapeHtml(log.detail || "-")}</td>
+            <td data-label="ពេលវេលា">${escapeHtml(formatRelativeTime(log.timestamp))}</td>
+            <td data-label="ទិសដៅ">${dirBadge}</td>
+            <td class="td-stack mono-wrap" data-label="ផ្លូវ (Route)">${escapeHtml(log.route || "-")}</td>
+            <td data-label="ស្ថានភាព">${statusBadge}</td>
+            <td class="td-stack mono-wrap" data-label="ព័ត៌មានលម្អិត">${escapeHtml(log.detail || "-")}</td>
           </tr>
         `;
       })
@@ -741,14 +741,14 @@
 
         return `
           <tr>
-            <td class="mono-wrap">${oid}<div class="view-chip">${escapeHtml(formatRelativeTime(ord.updatedAt || ord.createdAt))}</div></td>
-            <td><strong>${escapeHtml(custName)}</strong><div class="view-chip">📞 ${escapeHtml(custPhone)}</div></td>
-            <td>${escapeHtml(ord.payment?.planName || ord.gateMode || "-")}<div class="view-chip">${escapeHtml(amountStr)}</div></td>
-            <td><span class="badge ${badgeCls}">${escapeHtml(st)}</span></td>
-            <td>
+            <td class="td-stack mono-wrap" data-label="លេខកូដ Order">${oid}<div class="view-chip">${escapeHtml(formatRelativeTime(ord.updatedAt || ord.createdAt))}</div></td>
+            <td data-label="អតិថិជន"><strong>${escapeHtml(custName)}</strong><div class="view-chip">📞 ${escapeHtml(custPhone)}</div></td>
+            <td data-label="គម្រោង / ទឹកប្រាក់">${escapeHtml(ord.payment?.planName || ord.gateMode || "-")}<div class="view-chip">${escapeHtml(amountStr)}</div></td>
+            <td data-label="ស្ថានភាពទូទាត់"><span class="badge ${badgeCls}">${escapeHtml(st)}</span></td>
+            <td class="td-stack" data-label="សកម្មភាព">
               ${
                 canConfirm
-                  ? `<div class="btn-row">
+                  ? `<div class="btn-row order-action-row">
                        <button type="button" class="btn btn-success-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="PAID">✅ អនុម័ត</button>
                        <button type="button" class="btn btn-danger-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="REJECTED">❌ បដិសេធ</button>
                      </div>`
