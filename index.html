@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="km">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Panel — ល្អមែន BW • គ្រប់គ្រងអ្នកប្រើប្រាស់ Credit និង Telegram Webhook</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Moul&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="../css/fonts.css" />
+  <link rel="stylesheet" href="./admin.css" />
+</head>
+
+<body>
+  <div class="bg-ambient" aria-hidden="true"></div>
+
+  <!-- Top Header -->
+  <header class="admin-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">🛡️</div>
+        <div class="brand-text">
+          <h1>ល្អមែន BW • Admin Panel</h1>
+          <span>ប្រព័ន្ធគ្រប់គ្រងអ្នកប្រើប្រាស់ Online, Credit និង Telegram Bot Webhook</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="live-status-pill" class="live-pill hidden" title="ស្ថានភាពទាញទិន្នន័យស្វ័យប្រវត្តិ">
+          <span class="pulse-dot"></span>
+          <span id="live-sync-label">Live 10s</span>
+          <button type="button" id="btn-toggle-auto" class="mini-pill-btn" title="បើក/ផ្អាក Auto Refresh">ផ្អាក</button>
+        </div>
+
+        <button type="button" id="btn-refresh-all" class="btn btn-outline btn-sm hidden">
+          <span>🔄</span>
+          <span>ទាញទិន្នន័យថ្មី</span>
+        </button>
+
+        <a href="../index.html" class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer">
+          <span>🌐</span>
+          <span class="hide-xs">គេហទំព័រមេ</span>
+        </a>
+
+        <button type="button" id="btn-logout" class="btn btn-danger-soft btn-sm hidden">
+          <span>🔒</span>
+          <span>ចាក់សោ</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-wrap">
+    <!-- ==================== ADMIN AUTH GATE ==================== -->
+    <section id="auth-gate" class="auth-gate">
+      <div class="panel-card auth-card">
+        <div class="auth-icon" aria-hidden="true">🔐</div>
+        <h2>ចូលប្រើប្រាស់ Admin Panel</h2>
+        <p class="muted">
+          សូមបញ្ចូលលេខសម្ងាត់អ្នកគ្រប់គ្រង (<code>ADMIN_SECRET</code> ក្នុង <code>.env</code>) ដើម្បីផ្ទៀងផ្ទាត់សិទ្ធិ
+          <code>X-Admin-Secret</code>។
+        </p>
+
+        <div id="backend-conn-badge" class="backend-conn-badge hidden" aria-live="polite"></div>
+
+        <form id="auth-form" class="auth-form" autocomplete="off">
+          <div id="backend-url-group" class="form-group hidden">
+            <label for="backend-base-input" class="form-label">ទីតាំង Backend Server URL</label>
+            <input type="url" id="backend-base-input" class="form-control" placeholder="http://localhost:3000" />
+          </div>
+          <div class="form-group">
+            <label for="admin-secret-input" class="form-label">លេខសម្ងាត់ Admin (Admin Secret)</label>
+            <div class="input-with-btn">
+              <input type="password" id="admin-secret-input" class="form-control" placeholder="បញ្ចូល ADMIN_SECRET..."
+                required />
+              <button type="button" id="btn-toggle-secret-vis" class="btn btn-ghost btn-sm"
+                aria-label="បង្ហាញ ឬលាក់លេខសម្ងាត់">👁️</button>
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="remember-secret-check" />
+            <span>ចងចាំការចូលប្រើក្នុង Browser នេះ (LocalStorage)</span>
+          </label>
+
+          <p id="auth-error" class="form-error hidden" role="alert"></p>
+
+          <button type="submit" id="btn-login" class="btn btn-gold btn-block">
+            <span>🔓 ចូលគ្រប់គ្រងប្រព័ន្ធ</span>
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== ADMIN DASHBOARD ==================== -->
+    <div id="admin-dashboard" class="dashboard hidden">
+      <!-- Navigation Tabs -->
+      <nav class="section-tabs" aria-label="ផ្នែកគ្រប់គ្រង">
+        <button type="button" class="tab-btn active" data-tab="all">📊 ទិដ្ឋភាពទូទៅ</button>
+        <button type="button" class="tab-btn" data-tab="users">👥 អ្នកប្រើប្រាស់ &amp; Credit</button>
+        <button type="button" class="tab-btn" data-tab="webhook">🤖 Telegram Webhook</button>
+        <button type="button" class="tab-btn" data-tab="orders">🧾 ការបញ្ជាទិញ KHQR</button>
+        <button type="button" class="tab-btn" data-tab="settings">⚙️ ការកំណត់ប្រព័ន្ធ</button>
+        <span id="last-updated-text" class="last-updated">ធ្វើបច្ចុប្បន្នភាព៖ -</span>
+      </nav>
+
+      <!-- KPI Stat Cards (Live Free & Online Counter) -->
+      <section class="stats-grid" aria-label="ស្ថិតិផ្ទាល់">
+        <article class="stat-card stat-highlight-free" data-quick-filter="online-free" role="button" tabindex="0"
+          title="ចុចដើម្បីច្រោះមើលអ្នកកំពុងប្រើឥតគិតថ្លៃ">
+          <div class="stat-head">
+            <span class="stat-label">កំពុងប្រើដោយឥតគិតថ្លៃ (Online Free)</span>
+            <span class="stat-icon">🆓</span>
+          </div>
+          <div class="stat-value" id="stat-online-free">0</div>
+          <div class="stat-sub">
+            អ្នកប្រើឥតគិតថ្លៃសរុប៖ <strong id="stat-total-free">0</strong> នាក់
+          </div>
+        </article>
+
+        <article class="stat-card" data-quick-filter="online" role="button" tabindex="0"
+          title="ចុចដើម្បីច្រោះមើលអ្នកកំពុង Online">
+          <div class="stat-head">
+            <span class="stat-label">កំពុង Online បច្ចុប្បន្ន</span>
+            <span class="stat-icon">🟢</span>
+          </div>
+          <div class="stat-value" id="stat-online-total">0</div>
+          <div class="stat-sub">
+            គណនី/សមាជិកសរុប៖ <strong id="stat-total-users">0</strong> នាក់
+          </div>
+        </article>
+
+        <article class="stat-card" data-quick-filter="paid" role="button" tabindex="0"
+          title="ចុចដើម្បីច្រោះមើលអ្នកមាន Credit ឬបានបង់ប្រាក់">
+          <div class="stat-head">
+            <span class="stat-label">មាន Credit / បង់ប្រាក់</span>
+            <span class="stat-icon">💎</span>
+          </div>
+          <div class="stat-value" id="stat-paid-users">0</div>
+          <div class="stat-sub">
+            Credit សរុបក្នុងប្រព័ន្ធ៖ <strong id="stat-total-credits">0</strong>
+          </div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-head">
+            <span class="stat-label">ការបញ្ជាទិញ KHQR បានបង់</span>
+            <span class="stat-icon">💳</span>
+          </div>
+          <div class="stat-value" id="stat-paid-orders">0</div>
+          <div class="stat-sub">
+            ប្រតិបត្តិការសរុប៖ <strong id="stat-total-orders">0</strong>
+          </div>
+        </article>
+
+        <article class="stat-card stat-highlight-free-downloads">
+          <div class="stat-head">
+            <span class="stat-label">ការទាញយកឥតគិតថ្លៃសរុប</span>
+            <span class="stat-icon">⬇️</span>
+          </div>
+          <div class="stat-value" id="stat-free-downloads">0</div>
+          <div class="stat-sub">
+            លើកចុងក្រោយ៖ <strong id="stat-free-downloads-last">-</strong>
+          </div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-head">
+            <span class="stat-label">Telegram Bot Webhook</span>
+            <span class="stat-icon">🤖</span>
+          </div>
+          <div class="stat-value stat-value-sm" id="stat-webhook-status">កំពុងពិនិត្យ...</div>
+          <div class="stat-sub" id="stat-webhook-sub">រង់ចាំការត្រួតពិនិត្យ</div>
+        </article>
+      </section>
+
+      <!-- ==================== SECTION 1: USERS TABLE & DIRECT CREDIT GRANT ==================== -->
+      <section class="panel-card dashboard-section" data-section="users">
+        <div class="panel-head">
+          <div>
+            <h2>👥 តារាងអ្នកប្រើប្រាស់ ទម្រង់ Online &amp; ផ្ដល់ Credit ដោយផ្ទាល់</h2>
+            <p class="muted">
+              តាមដានអ្នកប្រើប្រាស់ដែលកំពុង Online (Heartbeat រៀងរាល់ ២៥ វិនាទី / Active window ៩០ វិនាទី) និងផ្ដល់ Credit
+              ភ្លាមៗ។
+            </p>
+          </div>
+          <div class="panel-head-actions">
+            <button type="button" id="btn-prune-sessions" class="btn btn-outline btn-sm">
+              <span>🧹</span>
+              <span>សម្អាត Session ផុតកំណត់</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Manual Direct Credit Top-up Box -->
+        <form id="manual-credit-form" class="manual-credit-box">
+          <div class="manual-credit-title">🪙 ផ្ដល់ Credit ដោយផ្ទាល់តាមលេខទូរស័ព្ទ ឬ ID គណនី</div>
+          <div class="manual-credit-grid">
+            <div class="form-group">
+              <label for="grant-phone-input" class="form-label">លេខទូរស័ព្ទ / Account ID</label>
+              <input type="text" id="grant-phone-input" class="form-control" placeholder="ឧ. 0972002227" required />
+            </div>
+            <div class="form-group">
+              <label for="grant-mode-select" class="form-label">របៀបផ្ដល់</label>
+              <select id="grant-mode-select" class="form-control">
+                <option value="delta">+ បន្ថែម / កាត់ (Delta)</option>
+                <option value="absolute">= កំណត់ចំនួនសរុបថ្មី (Set)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="grant-amount-input" class="form-label">ចំនួន Credit</label>
+              <input type="number" id="grant-amount-input" class="form-control" value="1" min="-1000" max="10000"
+                step="1" required />
+            </div>
+            <div class="form-group">
+              <label for="grant-note-input" class="form-label">កំណត់ចំណាំ (Note)</label>
+              <input type="text" id="grant-note-input" class="form-control" placeholder="ឧ. បន្ថែមជូនអតិថិជន" />
+            </div>
+            <div class="form-group manual-credit-submit">
+              <button type="submit" id="btn-manual-grant" class="btn btn-gold btn-block">
+                <span>⚡ ផ្ដល់ Credit</span>
+              </button>
+            </div>
+          </div>
+        </form>
+
+        <!-- Filter Bar -->
+        <div class="table-toolbar">
+          <div class="filter-pills" id="user-filter-pills" role="tablist" aria-label="ច្រោះប្រភេទអ្នកប្រើប្រាស់">
+            <button type="button" class="filter-pill active" data-filter="all">
+              ទាំងអស់ <span class="count-chip" id="cnt-all">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="online">
+              🟢 កំពុង Online <span class="count-chip" id="cnt-online">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="online-free">
+              🆓 Online ឥតគិតថ្លៃ <span class="count-chip" id="cnt-online-free">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="free">
+              ប្រើឥតគិតថ្លៃសរុប <span class="count-chip" id="cnt-free">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="paid">
+              💎 មាន Credit / បង់ប្រាក់ <span class="count-chip" id="cnt-paid">0</span>
+            </button>
+          </div>
+
+          <div class="search-wrap">
+            <input type="search" id="user-search-input" class="form-control"
+              placeholder="🔍 ស្វែងរកឈ្មោះ លេខទូរស័ព្ទ ឬ Telegram..." />
+          </div>
+        </div>
+
+        <!-- Users Table -->
+        <div class="table-responsive">
+          <table class="admin-table" id="users-table">
+            <thead>
+              <tr>
+                <th>ឈ្មោះ &amp; គណនី</th>
+                <th>ទម្រង់ Online &amp; សកម្មភាព</th>
+                <th>Credit &amp; ប្រភេទប្រើប្រាស់</th>
+                <th>ប្រអប់ផ្ដល់ Credit ដោយផ្ទាល់</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody">
+              <tr>
+                <td colspan="4" class="empty-cell">កំពុងផ្ទុកទិន្នន័យអ្នកប្រើប្រាស់...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== SECTION 2: TELEGRAM BOT WEBHOOK CONFIG & MONITOR ==================== -->
+      <section class="panel-card dashboard-section" data-section="webhook">
+        <div class="panel-head">
+          <div>
+            <h2>🤖 ការកំណត់ &amp; ត្រួតពិនិត្យ Telegram Bot Webhook</h2>
+            <p class="muted">
+              កំណត់ Bot Token, Chat ID, Webhook URL, ទម្រង់ Payload (JSON / Multipart) និងគ្រប់គ្រងការទទួល/បញ្ជូនទិន្នន័យតាម Admin Controller។
+            </p>
+          </div>
+          <div class="panel-head-actions">
+            <button type="button" id="btn-check-webhook-info" class="btn btn-outline btn-sm">
+              <span>🔍</span>
+              <span>ត្រួតពិនិត្យ Webhook</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Telegram Bot & Webhook Configuration Form (Admin-only) -->
+        <div class="sub-card mb-16">
+          <div class="panel-head compact">
+            <div>
+              <h3>⚙️ ការកំណត់ Telegram Bot &amp; Webhook URL</h3>
+              <p class="muted">រក្សាទុកក្នុង Server Config ដោយសុវត្ថិភាព (មិនបង្ហាញ Bot Token ឬ Secret នៅលើគេហទំព័រមេទេ)។</p>
+            </div>
+            <span id="wh-cfg-token-badge" class="badge badge-offline">កំពុងពិនិត្យ Token...</span>
+          </div>
+
+          <form id="telegram-config-form" class="settings-grid" autocomplete="off">
+            <div class="form-group">
+              <label for="wh-cfg-bot-token" class="form-label">Telegram Bot Token (ទុកទទេបើមិនប្ដូរ)</label>
+              <div class="input-with-btn">
+                <input type="password" id="wh-cfg-bot-token" class="form-control" autocomplete="new-password"
+                  placeholder="123456789:AAH... (ទុកទទេដើម្បីរក្សា Token ចាស់)" />
+                <button type="button" id="btn-toggle-wh-token-vis" class="btn btn-ghost btn-sm"
+                  aria-label="បង្ហាញ ឬលាក់ Token">👁️</button>
+              </div>
+              <small id="wh-cfg-token-hint" class="muted">ស្ថានភាព Token៖ -</small>
+            </div>
+
+            <div class="form-group">
+              <label for="wh-cfg-chat-id" class="form-label">Telegram Chat ID</label>
+              <input type="text" id="wh-cfg-chat-id" class="form-control" placeholder="ឧ. 987654321 ឬ -100123456789" />
+              <small class="muted">អាចប្រើប៊ូតុង "ស្វែងរក Chat ID ថ្មីៗ" ខាងក្រោម ដើម្បីជ្រើសរើសដោយស្វ័យប្រវត្តិ។</small>
+            </div>
+
+            <div class="form-group">
+              <div class="label-row">
+                <label for="wh-cfg-secret" class="form-label">Telegram Webhook Secret Token</label>
+                <label class="check-row small-check">
+                  <input type="checkbox" id="wh-cfg-clear-secret" />
+                  <span>លុប Secret</span>
+                </label>
+              </div>
+              <input type="password" id="wh-cfg-secret" class="form-control" autocomplete="new-password"
+                placeholder="បញ្ចូល Secret ថ្មី (សម្រាប់ X-Telegram-Bot-Api-Secret-Token)..." />
+            </div>
+
+            <div class="form-group">
+              <label for="wh-cfg-public-base" class="form-label">Public Base URL (HTTPS)</label>
+              <input type="url" id="wh-cfg-public-base" class="form-control"
+                placeholder="https://cards.example.com" />
+              <small class="muted">ប្រើសម្រាប់បង្កើត URL រូបភាព JSON និង Webhook ណែនាំរបស់ Telegram។</small>
+            </div>
+
+            <div class="form-group">
+              <label for="wh-cfg-webhook-url" class="form-label">External Webhook URL (Worker / n8n / Make.com — ស្រេចចិត្ត)</label>
+              <input type="url" id="wh-cfg-webhook-url" class="form-control"
+                placeholder="https://your-worker.workers.dev/order" />
+              <small class="muted">បើបញ្ចូល URL នេះ Admin Controller នឹងបញ្ជូន Payload បន្តទៅកាន់ Webhook នេះផងដែរ។</small>
+            </div>
+
+            <div class="form-group">
+              <label for="wh-cfg-webhook-format" class="form-label">ទម្រង់ទិន្នន័យ Payload សម្រាប់ External Webhook</label>
+              <select id="wh-cfg-webhook-format" class="form-control">
+                <option value="json">JSON Payload (card_image_base64 + order_data)</option>
+                <option value="multipart">Multipart FormData (រូបភាព WebP File + order_json)</option>
+              </select>
+            </div>
+
+            <div class="form-group settings-toggles">
+              <label class="check-row">
+                <input type="checkbox" id="wh-cfg-free-tg" checked />
+                <span>អនុញ្ញាតផ្ញើទៅ Telegram ឥតគិតថ្លៃ (ទោះ Credit ស្មើ 0)</span>
+              </label>
+            </div>
+
+            <div class="form-group settings-actions">
+              <div class="btn-row">
+                <button type="submit" id="btn-save-wh-config" class="btn btn-gold btn-sm">
+                  <span>💾 រក្សាទុកការកំណត់ Telegram &amp; Webhook</span>
+                </button>
+                <button type="button" id="btn-test-wh-connection" class="btn btn-outline btn-sm">
+                  <span>📡 សាកល្បងភ្ជាប់ Bot &amp; Webhook</span>
+                </button>
+              </div>
+              <div id="wh-cfg-status-msg" class="alert-box info hidden"></div>
+            </div>
+          </form>
+        </div>
+
+        <div class="webhook-grid">
+          <!-- Left: Bot & Webhook Status Summary -->
+          <div class="sub-card">
+            <h3>📡 ស្ថានភាពបច្ចុប្បន្ន (Bot &amp; Webhook Info)</h3>
+            <dl class="kv-list" id="webhook-kv-list">
+              <div class="kv-row">
+                <dt>Bot Token</dt>
+                <dd id="wh-bot-configured">-</dd>
+              </div>
+              <div class="kv-row">
+                <dt>ឈ្មោះ Bot (@Username)</dt>
+                <dd id="wh-bot-identity">-</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Chat ID / Secret</dt>
+                <dd id="wh-chat-secret">-</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Webhook URL កំពុងភ្ជាប់</dt>
+                <dd id="wh-active-url" class="mono-wrap">-</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Pending Updates / Max Conn</dt>
+                <dd id="wh-pending-conn">-</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Webhook IP / Certificate</dt>
+                <dd id="wh-ip-cert">-</dd>
+              </div>
+              <div class="kv-row">
+                <dt>កំហុសចុងក្រោយ (Last Error)</dt>
+                <dd id="wh-last-error">-</dd>
+              </div>
+            </dl>
+            <div id="wh-api-alert" class="alert-box hidden"></div>
+          </div>
+
+          <!-- Right: Webhook Controls & URL Checker -->
+          <div class="sub-card">
+            <h3>🛠️ គ្រប់គ្រង &amp; តេស្ត Webhook</h3>
+
+            <!-- Set / Delete Telegram Bot Webhook -->
+            <form id="set-webhook-form" class="stacked-form">
+              <div class="form-group">
+                <div class="label-row">
+                  <label for="wh-set-url-input" class="form-label">HTTPS Webhook URL (Telegram Bot API)</label>
+                  <button type="button" id="btn-fill-recommended-wh" class="link-btn hidden">ប្រើ URL ណែនាំ</button>
+                </div>
+                <input type="url" id="wh-set-url-input" class="form-control"
+                  placeholder="https://your-domain.com/api/telegram/webhook" />
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="wh-secret-input" class="form-label">Webhook Secret Token (ស្រេចចិត្ត)</label>
+                  <input type="text" id="wh-secret-input" class="form-control" placeholder="បើទទេ ប្រើពី .env/Settings" />
+                </div>
+                <div class="form-group check-align">
+                  <label class="check-row">
+                    <input type="checkbox" id="wh-drop-pending" />
+                    <span>លុប Pending Updates ចាស់ៗ</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button type="submit" id="btn-set-webhook" class="btn btn-gold btn-sm">
+                  <span>🔗 កំណត់ Webhook (Set)</span>
+                </button>
+                <button type="button" id="btn-delete-webhook" class="btn btn-danger-soft btn-sm">
+                  <span>🗑️ លុប Webhook</span>
+                </button>
+              </div>
+            </form>
+
+            <hr class="sep" />
+
+            <!-- Ping / Check External Webhook Endpoint -->
+            <form id="check-url-form" class="stacked-form">
+              <div class="form-group">
+                <label for="wh-check-url-input" class="form-label">តេស្ត External Webhook URL (Worker / n8n / Custom)</label>
+                <div class="input-with-btn">
+                  <input type="url" id="wh-check-url-input" class="form-control"
+                    placeholder="https://your-worker.workers.dev/order" />
+                  <button type="submit" id="btn-check-ext-url" class="btn btn-outline btn-sm">⚡ Ping URL</button>
+                </div>
+              </div>
+              <pre id="wh-check-url-result" class="code-result hidden"></pre>
+            </form>
+
+            <hr class="sep" />
+
+            <!-- Send Test Telegram Message & Discover Chat IDs -->
+            <form id="test-telegram-form" class="stacked-form">
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="tg-test-chat-input" class="form-label">Chat ID (ទទេ = ប្រើ Chat ID លំនាំដើម)</label>
+                  <input type="text" id="tg-test-chat-input" class="form-control" placeholder="ឧ. -100123456" />
+                </div>
+                <div class="form-group">
+                  <label for="tg-test-msg-input" class="form-label">សារតេស្ត</label>
+                  <input type="text" id="tg-test-msg-input" class="form-control"
+                    value="✅ តេស្តពី Admin Panel ល្អមែន BW ជោគជ័យ!" />
+                </div>
+              </div>
+              <div class="btn-row">
+                <button type="submit" id="btn-send-tg-test" class="btn btn-outline btn-sm">📨 ផ្ញើសារតេស្ត Telegram</button>
+                <button type="button" id="btn-discover-chats" class="btn btn-ghost btn-sm">🔍 ស្វែងរក Chat ID ថ្មីៗ</button>
+              </div>
+              <div id="discovered-chats-wrap" class="chat-chips hidden"></div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Admin Controller Payload Receiver & Dispatch Tester -->
+        <div class="sub-card mt-16" id="payload-dispatch-test-card">
+          <div class="panel-head compact">
+            <div>
+              <h3>📦 Admin Controller: ទទួលទិន្នន័យពី Payload និងបញ្ជូនទៅ Telegram</h3>
+              <p class="muted">
+                គេហទំព័រមេផ្ញើទិន្នន័យមកកាន់ <code>POST /api/webhook/order</code> ដើម្បីឱ្យ Admin Controller ទាញយក Payload (<code>order_json</code> / <code>order_data</code>, <code>card_image</code>, <code>payment_slip</code>) និងបញ្ជូនទៅ Telegram ដោយសុវត្ថិភាព។
+              </p>
+            </div>
+          </div>
+
+          <div class="payload-test-bar">
+            <select id="wh-payload-test-format" class="form-control form-control-compact" aria-label="ទម្រង់ Payload សាកល្បង">
+              <option value="json">សាកល្បងជា JSON Payload</option>
+              <option value="multipart">សាកល្បងជា Multipart FormData</option>
+            </select>
+            <button type="button" id="btn-test-payload-dispatch" class="btn btn-outline btn-sm">
+              <span>🚀</span>
+              <span>សាកល្បងទទួល Sample Payload &amp; បញ្ជូនទៅ Telegram</span>
+            </button>
+          </div>
+          <pre id="wh-payload-test-result" class="code-result hidden mt-12"></pre>
+
+          <details class="payload-inspector mt-12">
+            <summary>📘 គំរូ Payload &amp; កូដ Cloudflare Worker Webhook (ទាញអត្ថបទ &amp; រូបភាព បញ្ជូនទៅ Telegram JSON)</summary>
+            <pre>// Admin Controller Payload Endpoint: POST /api/webhook/order (ឬ /api/webhook/telegram)
+// ទទួលទាំង JSON (order_data / order, text / telegram_caption, card_image_base64, payment_slip_base64, card_image_url)
+// និង Multipart FormData (order_json, telegram_caption, card_image, payment_slip)
+
+// Cloudflare Worker JS (ប្រសិនបើប្រើ External Webhook URL បន្ថែម)
+export default {
+  async fetch(request, env) {
+    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
+    if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+
+    const ct = (request.headers.get("content-type") || "").toLowerCase();
+    const apiBase = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}`;
+    let caption = "", cardFile = null, cardUrl = "", slipFile = null;
+
+    if (ct.includes("application/json")) {
+      const data = await request.json();
+      if (data.test) {
+        const r = await fetch(`${apiBase}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: "✅ តេស្ត Webhook ជោគជ័យ!" })
+        });
+        return new Response(await r.text(), { headers: { ...cors, "Content-Type": "application/json" } });
+      }
+      caption = data.telegram_caption || data.text || "";
+      cardUrl = data.card_image_url || "";
+      const toBlob = (b64) => {
+        const m = String(b64 || "").match(/^data:([^;]+);base64,(.+)$/s);
+        const bytes = Uint8Array.from(atob(m ? m[2] : b64), (c) => c.charCodeAt(0));
+        return new Blob([bytes], { type: m ? m[1] : "image/webp" });
+      };
+      if (data.card_image_base64) cardFile = toBlob(data.card_image_base64);
+      if (data.payment_slip_base64) slipFile = toBlob(data.payment_slip_base64);
+    } else {
+      const form = await request.formData();
+      caption = form.get("telegram_caption") || "";
+      cardFile = form.get("card_image");
+      slipFile = form.get("payment_slip");
+    }
+
+    let r;
+    if (cardUrl) {
+      r = await fetch(`${apiBase}/sendPhoto`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, photo: cardUrl, caption, parse_mode: "HTML" })
+      });
+    } else if (cardFile) {
+      const tgForm = new FormData();
+      tgForm.append("chat_id", env.TELEGRAM_CHAT_ID);
+      tgForm.append("photo", cardFile, "card.webp");
+      tgForm.append("caption", caption.slice(0, 1024));
+      tgForm.append("parse_mode", "HTML");
+      r = await fetch(`${apiBase}/sendPhoto`, { method: "POST", body: tgForm });
+    } else {
+      r = await fetch(`${apiBase}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: caption, parse_mode: "HTML" })
+      });
+    }
+    if (slipFile) {
+      const sf = new FormData();
+      sf.append("chat_id", env.TELEGRAM_CHAT_ID);
+      sf.append("photo", slipFile, "payment-slip.webp");
+      await fetch(`${apiBase}/sendPhoto`, { method: "POST", body: sf });
+    }
+    return new Response(await r.text(), { headers: { ...cors, "Content-Type": "application/json" } });
+  }
+};</pre>
+          </details>
+        </div>
+
+        <!-- Webhook Logs -->
+        <div class="sub-card mt-16">
+          <div class="panel-head compact">
+            <h3>📜 កំណត់ត្រាសកម្មភាព Webhook (៣០ ព្រឹត្តិការណ៍ចុងក្រោយ)</h3>
+          </div>
+          <div class="table-responsive">
+            <table class="admin-table compact-table">
+              <thead>
+                <tr>
+                  <th>ពេលវេលា</th>
+                  <th>ទិសដៅ</th>
+                  <th>ផ្លូវ (Route)</th>
+                  <th>ស្ថានភាព</th>
+                  <th>ព័ត៌មានលម្អិត</th>
+                </tr>
+              </thead>
+              <tbody id="webhook-logs-tbody">
+                <tr>
+                  <td colspan="5" class="empty-cell">មិនទាន់មានកំណត់ត្រា Webhook នៅឡើយទេ។</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== SECTION 3: RECENT ORDERS & KHQR VERIFICATION ==================== -->
+      <section class="panel-card dashboard-section" data-section="orders">
+        <div class="panel-head">
+          <div>
+            <h2>🧾 ប្រតិបត្តិការ &amp; ផ្ទៀងផ្ទាត់ការបង់ប្រាក់ KHQR ថ្មីៗ</h2>
+            <p class="muted">បញ្ជាក់ <code>PAID</code> ឬ <code>REJECTED</code> ដោយផ្ទាល់សម្រាប់ការបញ្ជាទិញ KHQR។</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="admin-table compact-table">
+            <thead>
+              <tr>
+                <th>លេខកូដ Order</th>
+                <th>អតិថិជន</th>
+                <th>គម្រោង / ទឹកប្រាក់</th>
+                <th>ស្ថានភាពទូទាត់</th>
+                <th>សកម្មភាព</th>
+              </tr>
+            </thead>
+            <tbody id="orders-tbody">
+              <tr>
+                <td colspan="5" class="empty-cell">មិនទាន់មានការបញ្ជាទិញនៅឡើយទេ។</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== SECTION 4: SYSTEM SETTINGS ==================== -->
+      <section class="panel-card dashboard-section" data-section="settings">
+        <div class="panel-head">
+          <div>
+            <h2>⚙️ ការកំណត់ប្រព័ន្ធ &amp; KHQR</h2>
+            <p class="muted">ការកែប្រែទាំងនេះនឹងធ្វើបច្ចុប្បន្នភាព Config របស់ Server និងគេហទំព័រមេភ្លាមៗ។ សម្រាប់ Telegram Bot Webhook សូមប្រើផ្ទាំងខាងលើ។</p>
+          </div>
+          <div class="panel-head-actions">
+            <button type="button" id="btn-jump-webhook-tab" class="btn btn-outline btn-sm">
+              <span>🤖</span>
+              <span>កំណត់ Telegram Bot Webhook →</span>
+            </button>
+          </div>
+        </div>
+
+        <form id="settings-form" class="settings-grid">
+          <div class="form-group">
+            <label for="set-bakong-id" class="form-label">Bakong ID</label>
+            <input type="text" id="set-bakong-id" class="form-control" placeholder="laormen_bw@aclb" />
+          </div>
+          <div class="form-group">
+            <label for="set-merchant-name" class="form-label">ឈ្មោះ Merchant</label>
+            <input type="text" id="set-merchant-name" class="form-control" placeholder="LAORMEN BW STUDIO" />
+          </div>
+          <div class="form-group">
+            <label for="set-credit-cost" class="form-label">តម្លៃ Credit លំនាំដើម / ១ កាត</label>
+            <input type="number" id="set-credit-cost" class="form-control" min="1" max="100" value="1" />
+          </div>
+          <div class="form-group">
+            <label for="set-announcement" class="form-label">សារជូនដំណឹងលើគេហទំព័រ (Announcement)</label>
+            <input type="text" id="set-announcement" class="form-control" placeholder="សារបង្ហាញទៅអ្នកប្រើប្រាស់..." />
+          </div>
+
+          <div class="form-group settings-toggles">
+            <label class="check-row">
+              <input type="checkbox" id="set-req-credit" checked />
+              <span>តម្រូវឲ្យមាន Credit ឬបង់ប្រាក់ ទើបទាញយកគ្មាន Watermark</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="set-maintenance" />
+              <span>បើក Maintenance Mode</span>
+            </label>
+          </div>
+
+          <div class="form-group settings-actions">
+            <button type="submit" id="btn-save-settings" class="btn btn-gold">
+              <span>💾 រក្សាទុកការកំណត់</span>
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <!-- Custom Confirm Modal -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-card">
+      <h3 id="confirm-title">បញ្ជាក់សកម្មភាព</h3>
+      <p id="confirm-message" class="muted"></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-confirm-cancel" class="btn btn-ghost btn-sm">បោះបង់</button>
+        <button type="button" id="btn-confirm-ok" class="btn btn-danger-soft btn-sm">បញ្ជាក់</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="./admin.js"></script>
+</body>
+
+</html>

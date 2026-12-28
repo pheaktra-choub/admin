@@ -1,0 +1,1476 @@
+(function (global) {
+  "use strict";
+
+  const SESSION_KEY = "laormen_bw_admin_secret_session_v1";
+  const LOCAL_KEY = "laormen_bw_admin_secret_local_v1";
+  const BACKEND_URL_KEY = "laormen_bw_admin_backend_url_v1";
+  const DEFAULT_BACKEND_URL = "http://localhost:3000";
+  const AUTO_REFRESH_MS = 10000;
+
+  const VIEW_LABELS = {
+    setup: "ជំហាន ១ • ជ្រើសរើសឱកាស",
+    customizer: "ជំហាន ២ • ជ្រើសរើសគំរូ",
+    editor: "ជំហាន ៣ • បំពេញព័ត៌មាន",
+    checkout: "ជំហាន ៤ • រក្សាទុក/ទូទាត់"
+  };
+
+  const state = {
+    secret: "",
+    apiBase: DEFAULT_BACKEND_URL,
+    backendConnected: false,
+    activeTab: "all",
+    filter: "all",
+    query: "",
+    autoRefresh: true,
+    refreshTimer: null,
+    searchTimer: null,
+    overviewInFlight: false,
+    lastUsersHtml: "",
+    lastWebhookLogsHtml: "",
+    lastOrdersHtml: "",
+    stats: null,
+    freeDownloadStats: null,
+    users: [],
+    allUsersCache: [],
+    recentOrders: [],
+    webhookLogs: [],
+    webhookMeta: null,
+    settings: null,
+    drafts: new Map(), // phone -> { amount, note }
+    confirmResolver: null
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showToast(message, type = "info") {
+    const box = $("toast-container");
+    if (!box) return;
+    const item = document.createElement("div");
+    item.className = `toast ${type === "success" ? "is-success" : type === "error" ? "is-error" : ""}`;
+    item.textContent = message;
+    box.appendChild(item);
+    setTimeout(() => {
+      item.remove();
+    }, 4200);
+  }
+
+  function formatRelativeTime(iso) {
+    if (!iso) return "-";
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return "-";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 10) return "ទើបតែមុននេះ";
+    if (diffSec < 60) return `មុននេះ ${diffSec} វិ.`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `មុននេះ ${diffMin} នាទី`;
+    const diffHour = Math.floor(diffMin / 60);
+    if (diffHour < 24) return `មុននេះ ${diffHour} ម៉ោង`;
+    return new Date(ms).toLocaleString();
+  }
+
+  function formatUnixTime(sec) {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return "-";
+    return new Date(n * 1000).toLocaleString();
+  }
+
+  function loadStoredSecret() {
+    try {
+      return sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(LOCAL_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function saveStoredSecret(secret, persistLocal) {
+    try {
+      if (secret) {
+        sessionStorage.setItem(SESSION_KEY, secret);
+        if (persistLocal) {
+          localStorage.setItem(LOCAL_KEY, secret);
+        } else {
+          localStorage.removeItem(LOCAL_KEY);
+        }
+      } else {
+        sessionStorage.removeItem(SESSION_KEY);
+        localStorage.removeItem(LOCAL_KEY);
+      }
+    } catch { }
+  }
+
+  function lockToAuthGate(errorMsg = "") {
+    stopAutoRefresh();
+    state.secret = "";
+    saveStoredSecret("", false);
+    $("admin-dashboard").classList.add("hidden");
+    $("live-status-pill").classList.add("hidden");
+    $("btn-refresh-all").classList.add("hidden");
+    $("btn-logout").classList.add("hidden");
+    $("auth-gate").classList.remove("hidden");
+
+    const errEl = $("auth-error");
+    if (errorMsg) {
+      errEl.textContent = errorMsg;
+      errEl.classList.remove("hidden");
+    } else {
+      errEl.classList.add("hidden");
+    }
+    $("admin-secret-input").focus();
+  }
+
+  function unlockDashboard() {
+    $("auth-gate").classList.add("hidden");
+    $("auth-error").classList.add("hidden");
+    $("admin-dashboard").classList.remove("hidden");
+    $("live-status-pill").classList.remove("hidden");
+    $("btn-refresh-all").classList.remove("hidden");
+    $("btn-logout").classList.remove("hidden");
+    startAutoRefresh();
+  }
+
+  function normalizeBaseUrl(raw) {
+    return String(raw || "").trim().replace(/\/+$/, "");
+  }
+
+  function buildApiUrl(path) {
+    if (/^https?:\/\//i.test(path)) return path;
+    const cleanPath = path.startsWith("/") ? path : `/${path}`;
+    const base = normalizeBaseUrl(state.apiBase) || DEFAULT_BACKEND_URL;
+    return `${base}${cleanPath}`;
+  }
+
+  async function probeBackendHealth(baseUrl = DEFAULT_BACKEND_URL) {
+    let clean = normalizeBaseUrl(baseUrl) || DEFAULT_BACKEND_URL;
+    if (/^https?:\/\/[^/]+:5500$/i.test(clean)) {
+      clean = DEFAULT_BACKEND_URL;
+    }
+    try {
+      const resp = await fetch(`${clean}/api/health`, {
+        method: "GET",
+        signal: AbortSignal.timeout(2500)
+      });
+      if (!resp.ok) return false;
+      const data = await resp.json().catch(() => null);
+      return Boolean(data && data.ok && data.service === "laormen-bw-backend");
+    } catch {
+      return false;
+    }
+  }
+
+  function updateBackendBadge(kind, text, showCustomUrlInput = false) {
+    const badge = $("backend-conn-badge");
+    const group = $("backend-url-group");
+    if (badge) {
+      badge.className = `backend-conn-badge ${kind ? `is-${kind}` : ""}`;
+      badge.textContent = text;
+      badge.classList.remove("hidden");
+    }
+    if (group) {
+      group.classList.toggle("hidden", !showCustomUrlInput);
+    }
+  }
+
+  async function resolveBackendBase(explicitOverride = "") {
+    const override = normalizeBaseUrl(explicitOverride);
+    if (override) {
+      if (await probeBackendHealth(override)) {
+        state.apiBase = override;
+        state.backendConnected = true;
+        try {
+          localStorage.setItem(BACKEND_URL_KEY, override);
+        } catch { }
+        updateBackendBadge("ok", `🟢 ភ្ជាប់ទៅ Backend: ${override}`, true);
+        return override;
+      }
+      state.backendConnected = false;
+      updateBackendBadge(
+        "err",
+        `🔴 មិនអាចភ្ជាប់ទៅ ${override} បានទេ។ សូមពិនិត្យថា Node server.js កំពុងដំណើរការ។`,
+        true
+      );
+      return null;
+    }
+
+    const loc = global.location;
+    const isHttp = Boolean(loc && (loc.protocol === "http:" || loc.protocol === "https:"));
+    const origin = isHttp ? normalizeBaseUrl(loc.origin) : "";
+    const staticPreviewPorts = new Set(["5500", "5501", "5502", "5173", "4173", "8080", "8000"]);
+    const isStaticPreview = Boolean(loc && staticPreviewPorts.has(String(loc.port || "")));
+
+    if (origin && !isStaticPreview && (await probeBackendHealth(origin))) {
+      state.apiBase = origin;
+      state.backendConnected = true;
+      updateBackendBadge("ok", `🟢 ភ្ជាប់ជាមួយ Backend Server (${origin})`, false);
+      return origin;
+    }
+
+    let savedCustom = "";
+    try {
+      const rawSaved = normalizeBaseUrl(localStorage.getItem(BACKEND_URL_KEY) || "");
+      if (rawSaved && !/^https?:\/\/[^/]+:5500$/i.test(rawSaved)) {
+        savedCustom = rawSaved;
+      }
+    } catch { }
+
+    const host = (loc && loc.hostname) || "localhost";
+    const candidates = Array.from(
+      new Set([savedCustom, DEFAULT_BACKEND_URL, `http://${host}:3000`, "http://127.0.0.1:3000"].filter(Boolean))
+    );
+
+    for (const candidate of candidates) {
+      if (candidate === origin) continue;
+      if (await probeBackendHealth(candidate)) {
+        state.apiBase = candidate;
+        state.backendConnected = true;
+        if ($("backend-base-input")) $("backend-base-input").value = candidate;
+        updateBackendBadge(
+          "warn",
+          `🟡 កំពុងបើកតាម Static Preview (${origin || "file://"}) — បានភ្ជាប់ API ទៅ ${candidate} ដោយស្វ័យប្រវត្តិ។`,
+          true
+        );
+        return candidate;
+      }
+    }
+
+    state.apiBase = DEFAULT_BACKEND_URL;
+    state.backendConnected = false;
+    if ($("backend-base-input")) $("backend-base-input").value = state.apiBase;
+    updateBackendBadge(
+      "err",
+      `🔴 រកមិនឃើញ Node Backend (Static Server នឹងបង្ក Error 405)។ សូមរត់ npm start ហើយបើក ${DEFAULT_BACKEND_URL}/admin/`,
+      true
+    );
+    return null;
+  }
+
+  async function apiRequest(path, { method = "GET", body = null, secretOverride = "", allowOkFalse = false } = {}) {
+    const token = String(secretOverride || state.secret || loadStoredSecret() || "").trim();
+    const upperMethod = String(method || "GET").toUpperCase();
+    const headers = {
+      "X-Admin-Secret": token
+    };
+    const init = { method: upperMethod, headers };
+    if (body !== null && upperMethod !== "GET") {
+      if (typeof FormData !== "undefined" && body instanceof FormData) {
+        init.body = body;
+      } else {
+        headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(body);
+      }
+    }
+    const resp = await fetch(buildApiUrl(path), init);
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 401) {
+      const err = new Error(data.error || "លេខសម្ងាត់ Admin មិនត្រឹមត្រូវ (Unauthorized)");
+      err.status = 401;
+      if (!secretOverride) {
+        lockToAuthGate("សម័យចូលប្រើផុតកំណត់ ឬលេខសម្ងាត់មិនត្រឹមត្រូវ។ សូមបញ្ចូល ADMIN_SECRET ម្ដងទៀត។");
+      }
+      throw err;
+    }
+    if (resp.status === 405) {
+      const allowed = Array.isArray(data.allowedMethods) ? data.allowedMethods.join(", ") : "";
+      const hint = allowed
+        ? `Method ${upperMethod} មិនត្រូវបានអនុញ្ញាតសម្រាប់ ${path} (Backend អនុញ្ញាត៖ ${allowed})`
+        : `HTTP 405 Method Not Allowed — សូមប្រាកដថាអ្នកកំពុងបើក Admin Panel តាម Node Backend (${DEFAULT_BACKEND_URL}) មិនមែន Static Live Server ទេ។`;
+      const err = new Error(hint);
+      err.status = 405;
+      throw err;
+    }
+    if (!resp.ok || (!allowOkFalse && data.ok === false)) {
+      const err = new Error(data.error || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      err.payload = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function askConfirm(title, message) {
+    return new Promise((resolve) => {
+      state.confirmResolver = resolve;
+      $("confirm-title").textContent = title;
+      $("confirm-message").textContent = message;
+      $("confirm-modal").classList.remove("hidden");
+    });
+  }
+
+  function closeConfirm(accepted) {
+    $("confirm-modal").classList.add("hidden");
+    if (typeof state.confirmResolver === "function") {
+      const fn = state.confirmResolver;
+      state.confirmResolver = null;
+      fn(Boolean(accepted));
+    }
+  }
+
+  // ==================== DATA FETCHING ====================
+  async function loadOverview({ silent = false } = {}) {
+    if (state.overviewInFlight) return;
+    state.overviewInFlight = true;
+    try {
+      // Fetch overview and dedicated free download stats endpoint in parallel
+      const [data, freeStatsData] = await Promise.all([
+        apiRequest("/api/admin/overview"),
+        apiRequest("/api/admin/downloads/free-stats").catch((err) => {
+          if (err && err.status === 401) throw err;
+          return null;
+        })
+      ]);
+      state.stats = data.stats || {};
+      if (freeStatsData && freeStatsData.ok) {
+        state.freeDownloadStats = {
+          totalFreeDownloads: Number(freeStatsData.totalFreeDownloads ?? freeStatsData.freeDownloadsCount) || 0,
+          lastFreeDownloadAt: freeStatsData.lastFreeDownloadAt || ""
+        };
+      }
+      state.allUsersCache = Array.isArray(data.users) ? data.users : [];
+      state.recentOrders = Array.isArray(data.recentOrders) ? data.recentOrders : [];
+      state.webhookLogs = Array.isArray(data.webhookLogs) ? data.webhookLogs : [];
+      state.settings = data.settings || {};
+
+      if (state.filter !== "all" || state.query.trim()) {
+        const qs = new URLSearchParams({ filter: state.filter, q: state.query.trim() });
+        const filtered = await apiRequest(`/api/admin/users?${qs.toString()}`);
+        state.users = Array.isArray(filtered.users) ? filtered.users : [];
+        if (filtered.stats) state.stats = filtered.stats;
+      } else {
+        state.users = state.allUsersCache;
+      }
+
+      renderStats();
+      renderFilterCounts();
+      renderUsersTableSafely();
+      renderWebhookLogs();
+      renderOrdersTable();
+      hydrateSettingsForm();
+      $("last-updated-text").textContent = `ធ្វើបច្ចុប្បន្នភាព៖ ${new Date().toLocaleTimeString()}`;
+    } catch (err) {
+      if (!silent && err.status !== 401) {
+        showToast(`មិនអាចទាញទិន្នន័យបាន៖ ${err.message}`, "error");
+      }
+    } finally {
+      state.overviewInFlight = false;
+    }
+  }
+
+  async function loadFilteredUsersOnly() {
+    try {
+      const qs = new URLSearchParams({ filter: state.filter, q: state.query.trim() });
+      const data = await apiRequest(`/api/admin/users?${qs.toString()}`);
+      state.users = Array.isArray(data.users) ? data.users : [];
+      if (data.stats) state.stats = data.stats;
+      renderStats();
+      renderFilterCounts();
+      renderUsersTable();
+    } catch (err) {
+      if (err.status !== 401) showToast(`ច្រោះអ្នកប្រើបរាជ័យ៖ ${err.message}`, "error");
+    }
+  }
+
+  async function loadWebhookInfo({ silent = false } = {}) {
+    try {
+      const data = await apiRequest("/api/admin/telegram/webhook-info");
+      state.webhookMeta = data;
+      if (Array.isArray(data.webhookLogs)) {
+        state.webhookLogs = data.webhookLogs;
+        renderWebhookLogs();
+      }
+      renderWebhookMonitor();
+    } catch (err) {
+      if (!silent && err.status !== 401) {
+        showToast(`ត្រួតពិនិត្យ Webhook បរាជ័យ៖ ${err.message}`, "error");
+      }
+    }
+  }
+
+  // ==================== RENDERING ====================
+  function renderStats() {
+    const s = state.stats || {};
+    $("stat-online-free").textContent = Number(s.onlineFreeUsersCount || 0).toLocaleString();
+    $("stat-total-free").textContent = Number(s.totalFreeUsersCount || 0).toLocaleString();
+    $("stat-online-total").textContent = Number(s.onlineUsersCount || 0).toLocaleString();
+    $("stat-total-users").textContent = Number(s.totalUsers || 0).toLocaleString();
+    $("stat-paid-users").textContent = Number(s.paidOrCreditUsersCount || 0).toLocaleString();
+    $("stat-total-credits").textContent = Number(s.totalCredits || 0).toLocaleString();
+    $("stat-paid-orders").textContent = Number(s.paidOrdersCount || 0).toLocaleString();
+    $("stat-total-orders").textContent = Number(s.totalOrders || 0).toLocaleString();
+
+    const freeStats = state.freeDownloadStats || {};
+    const totalFreeDownloads =
+      freeStats.totalFreeDownloads !== undefined
+        ? Number(freeStats.totalFreeDownloads || 0)
+        : Number(s.totalFreeDownloads || 0);
+    const lastFreeAt = freeStats.lastFreeDownloadAt || s.lastFreeDownloadAt || "";
+    if ($("stat-free-downloads")) {
+      $("stat-free-downloads").textContent = totalFreeDownloads.toLocaleString();
+    }
+    if ($("stat-free-downloads-last")) {
+      $("stat-free-downloads-last").textContent = lastFreeAt ? formatRelativeTime(lastFreeAt) : "-";
+    }
+  }
+
+  function renderFilterCounts() {
+    const all = state.allUsersCache || [];
+    const s = state.stats || {};
+    $("cnt-all").textContent = s.totalUsers ?? all.length;
+    $("cnt-online").textContent = s.onlineUsersCount ?? all.filter((u) => u.isOnline).length;
+    $("cnt-online-free").textContent = s.onlineFreeUsersCount ?? all.filter((u) => u.isOnline && u.isFreeUser).length;
+    $("cnt-free").textContent = s.totalFreeUsersCount ?? all.filter((u) => u.isFreeUser).length;
+    $("cnt-paid").textContent = s.paidOrCreditUsersCount ?? all.filter((u) => !u.isFreeUser).length;
+  }
+
+  function isEditingUsersTable() {
+    const tbody = $("users-tbody");
+    const active = document.activeElement;
+    return Boolean(tbody && active && tbody.contains(active) && active.matches("input, textarea, select"));
+  }
+
+  function captureInlineDrafts() {
+    const tbody = $("users-tbody");
+    if (!tbody) return;
+    tbody.querySelectorAll("tr[data-phone]").forEach((tr) => {
+      const phone = tr.getAttribute("data-phone");
+      if (!phone) return;
+      const amtEl = tr.querySelector(".inline-credit-input");
+      const noteEl = tr.querySelector(".inline-note-input");
+      state.drafts.set(phone, {
+        amount: amtEl ? amtEl.value : "1",
+        note: noteEl ? noteEl.value : ""
+      });
+    });
+  }
+
+  function renderUsersTableSafely() {
+    if (isEditingUsersTable()) return;
+    captureInlineDrafts();
+    renderUsersTable();
+  }
+
+  function renderUsersTable() {
+    const tbody = $("users-tbody");
+    if (!tbody) return;
+    const list = state.users || [];
+    if (!list.length) {
+      const emptyHtml = `<tr><td colspan="4" class="empty-cell">មិនមានអ្នកប្រើប្រាស់ត្រូវនឹងលក្ខខណ្ឌស្វែងរកទេ។</td></tr>`;
+      if (state.lastUsersHtml !== emptyHtml) {
+        state.lastUsersHtml = emptyHtml;
+        tbody.innerHTML = emptyHtml;
+      }
+      return;
+    }
+
+    const nextHtml = list
+      .map((u) => {
+        const displayName = u.name || (u.isGuestSession ? "អ្នកទស្សនា (Guest)" : u.phone || "មិនស្គាល់");
+        const initial = escapeHtml(Array.from(displayName.trim())[0] || "U");
+        const phoneStr = u.phone ? escapeHtml(u.phone) : "";
+        const tgUsernameRaw = String(u.telegramUsername || u.telegram || "").trim();
+        const tgHandle =
+          tgUsernameRaw &&
+          !tgUsernameRaw.startsWith("http") &&
+          !tgUsernameRaw.startsWith("tg://")
+            ? tgUsernameRaw.startsWith("@")
+              ? tgUsernameRaw
+              : `@${tgUsernameRaw}`
+            : tgUsernameRaw;
+        const tgHrefRaw =
+          String(u.telegramLink || "").trim() ||
+          (tgHandle && tgHandle.startsWith("@")
+            ? `https://t.me/${tgHandle.replace(/^@+/, "")}`
+            : tgUsernameRaw.startsWith("http") || tgUsernameRaw.startsWith("tg://")
+              ? tgUsernameRaw
+              : "");
+        const isSafeTgHref =
+          /^https?:\/\/t\.me\//i.test(tgHrefRaw) || /^tg:\/\/user\?id=\d+/i.test(tgHrefRaw);
+        const tgLabel = tgHandle || tgHrefRaw;
+        const tgVerifiedTag = u.telegramVerified
+          ? `<span class="tg-verified-chip" title="បានផ្ទៀងផ្ទាត់ Telegram">✓</span>`
+          : "";
+        const tgLinkHtml =
+          tgHrefRaw && isSafeTgHref
+            ? `<a class="user-telegram-link" href="${escapeHtml(tgHrefRaw)}" target="_blank" rel="noopener noreferrer" title="បើក Telegram របស់ ${escapeHtml(displayName)}">✈️ ${escapeHtml(tgLabel)}</a>${tgVerifiedTag}`
+            : tgLabel
+              ? `<span class="user-telegram-text">✈️ ${escapeHtml(tgLabel)}</span>${tgVerifiedTag}`
+              : `<span class="user-telegram-empty">✈️ មិនទាន់ភ្ជាប់ Telegram</span>`;
+
+        const onlineHtml = u.isOnline
+          ? `<span class="badge badge-online"><span class="pulse-dot"></span> Online</span>`
+          : `<span class="badge badge-offline">Offline</span>`;
+
+        const viewText = u.currentView ? VIEW_LABELS[u.currentView] || u.currentView : "";
+        const lastSeenText = formatRelativeTime(u.lastSeenAt);
+
+        const tierBadge = u.isPaid
+          ? `<span class="badge badge-paid">${escapeHtml(u.tierLabel || "បានទូទាត់ KHQR")}</span>`
+          : u.credits > 0
+            ? `<span class="badge badge-credit">${escapeHtml(u.tierLabel || "មាន Credit")}</span>`
+            : `<span class="badge badge-free">${escapeHtml(u.tierLabel || "ប្រើឥតគិតថ្លៃ (Free)")}</span>`;
+
+        let grantBoxHtml = "";
+        if (u.phone) {
+          const draft = state.drafts.get(u.phone) || { amount: "1", note: "" };
+          grantBoxHtml = `
+            <div class="direct-credit-box">
+              <div class="direct-presets">
+                <button type="button" class="preset-btn" data-quick-phone="${phoneStr}" data-quick-delta="1">+1</button>
+                <button type="button" class="preset-btn" data-quick-phone="${phoneStr}" data-quick-delta="5">+5</button>
+                <button type="button" class="preset-btn" data-quick-phone="${phoneStr}" data-quick-delta="10">+10</button>
+                <button type="button" class="preset-btn" data-fill-phone="${phoneStr}" title="បញ្ចូលទៅប្រអប់កំណត់លម្អិតខាងលើ">⚙️ កំណត់</button>
+              </div>
+              <div class="direct-input-row">
+                <input type="number" class="form-control inline-credit-input" value="${escapeHtml(draft.amount)}" min="-1000" max="10000" step="1" aria-label="ចំនួន Credit សម្រាប់ ${phoneStr}" />
+                <input type="text" class="form-control inline-note-input" value="${escapeHtml(draft.note)}" placeholder="ចំណាំ..." aria-label="ចំណាំសម្រាប់ ${phoneStr}" />
+                <button type="button" class="btn btn-gold btn-xs inline-grant-btn" data-phone="${phoneStr}">ផ្ដល់</button>
+              </div>
+            </div>
+          `;
+        } else {
+          grantBoxHtml = `
+            <div class="direct-credit-box">
+              <span class="muted">ភ្ញៀវ (មិនទាន់ចុះឈ្មោះលេខទូរស័ព្ទ)</span>
+              <button type="button" class="btn btn-ghost btn-xs focus-manual-grant">បញ្ចូលលេខទូរស័ព្ទផ្ទាល់</button>
+            </div>
+          `;
+        }
+
+        return `
+          <tr data-phone="${phoneStr}">
+            <td>
+              <div class="user-cell">
+                <div class="user-avatar ${u.isOnline ? "is-online" : ""}">${initial}</div>
+                <div class="user-cell-body">
+                  <div class="user-name">${escapeHtml(displayName)}</div>
+                  <div class="user-meta user-meta-stacked">
+                    <div class="user-phone-row">${phoneStr ? `📞 ${phoneStr}` : "👤 Guest Session"}</div>
+                    <div class="user-telegram-row">${tgLinkHtml}</div>
+                  </div>
+                </div>
+              </div>
+            </td>
+            <td>
+              ${onlineHtml}
+              ${viewText ? `<div class="view-chip">📍 ${escapeHtml(viewText)}</div>` : ""}
+              <div class="view-chip">🕒 ${escapeHtml(lastSeenText)}</div>
+            </td>
+            <td>
+              <div class="credit-balance">🪙 ${Number(u.credits || 0).toLocaleString()} Credit</div>
+              <div style="margin-top:4px;">${tierBadge}</div>
+              <div class="view-chip">📦 ${Number(u.paidOrdersCount || 0)}/${Number(u.totalOrders || 0)} Order បានបង់</div>
+              ${u.lastNote ? `<div class="row-note">📝 ${escapeHtml(u.lastNote)}</div>` : ""}
+            </td>
+            <td>${grantBoxHtml}</td>
+          </tr>
+        `;
+      })
+      .join("");
+    if (state.lastUsersHtml !== nextHtml) {
+      state.lastUsersHtml = nextHtml;
+      tbody.innerHTML = nextHtml;
+    }
+  }
+
+  function renderWebhookMonitor() {
+    const info = state.webhookMeta;
+    if (!info) return;
+    const wh = info.webhookInfo || {};
+    const bot = info.bot || null;
+
+    $("wh-bot-configured").innerHTML = info.botConfigured
+      ? `<span class="badge badge-paid">✅ បានភ្ជាប់ Token</span>`
+      : `<span class="badge badge-danger">❌ មិនទាន់កំណត់ Token</span>`;
+
+    $("wh-bot-identity").textContent = bot
+      ? `${bot.first_name || "Bot"} (@${bot.username || "-"}) • ID: ${bot.id}`
+      : "-";
+
+    const chatPart = info.chatIdConfigured ? "✅ Chat ID រួចរាល់" : "⚠️ គ្មាន Chat ID";
+    const secPart = info.webhookSecretConfigured ? "🔐 Secret On" : "🔓 Secret Off";
+    $("wh-chat-secret").textContent = `${chatPart} • ${secPart}`;
+
+    if (info.telegramError) {
+      $("wh-active-url").innerHTML = `<span class="badge badge-danger">មានបញ្ហាតភ្ជាប់</span>`;
+      $("stat-webhook-status").textContent = "⚠️ ភ្ជាប់ Telegram មានបញ្ហា";
+      $("stat-webhook-sub").textContent = info.telegramError;
+    } else if (wh.url) {
+      $("wh-active-url").innerHTML = `<span class="badge badge-online">✅ Active</span> ${escapeHtml(wh.url)}`;
+      $("stat-webhook-status").textContent = "🟢 ភ្ជាប់ Webhook រួច";
+      $("stat-webhook-sub").textContent = wh.url;
+    } else {
+      $("wh-active-url").innerHTML = `<span class="badge badge-offline">មិនទាន់កំណត់ URL</span>`;
+      $("stat-webhook-status").textContent = info.botConfigured ? "🟡 Bot សកម្ម (គ្មាន Webhook)" : "🔴 មិនទាន់ភ្ជាប់";
+      $("stat-webhook-sub").textContent = info.botConfigured ? "អាចកំណត់ HTTPS Webhook ខាងក្រោម" : "សូមដាក់ TELEGRAM_BOT_TOKEN";
+    }
+
+    $("wh-pending-conn").textContent =
+      wh.url !== undefined
+        ? `${Number(wh.pending_update_count || 0)} pending • max ${Number(wh.max_connections || 40)}`
+        : "-";
+
+    $("wh-ip-cert").textContent =
+      wh.ip_address || wh.has_custom_certificate !== undefined
+        ? `${wh.ip_address || "-"} • Custom Cert: ${wh.has_custom_certificate ? "Yes" : "No"}`
+        : "-";
+
+    if (wh.last_error_message) {
+      $("wh-last-error").innerHTML = `<span class="badge badge-danger">⚠️ ${escapeHtml(wh.last_error_message)}</span> <small class="muted">(${escapeHtml(formatUnixTime(wh.last_error_date))})</small>`;
+    } else if (info.botConfigured && !info.telegramError) {
+      $("wh-last-error").innerHTML = `<span class="badge badge-paid">✅ គ្មាន Error</span>`;
+    } else {
+      $("wh-last-error").textContent = "-";
+    }
+
+    const alertBox = $("wh-api-alert");
+    if (info.telegramError) {
+      alertBox.textContent = `⚠️ ${info.telegramError}`;
+      alertBox.classList.remove("hidden");
+    } else {
+      alertBox.classList.add("hidden");
+    }
+
+    const recBtn = $("btn-fill-recommended-wh");
+    if (info.recommendedWebhookUrl && /^https:\/\//i.test(info.recommendedWebhookUrl)) {
+      recBtn.classList.remove("hidden");
+      recBtn.dataset.url = info.recommendedWebhookUrl;
+    } else {
+      recBtn.classList.add("hidden");
+    }
+
+    if (!$("wh-set-url-input").value && wh.url) {
+      $("wh-set-url-input").value = wh.url;
+    }
+  }
+
+  function renderWebhookLogs() {
+    const tbody = $("webhook-logs-tbody");
+    if (!tbody) return;
+    const logs = state.webhookLogs || [];
+    if (!logs.length) {
+      const emptyHtml = `<tr><td colspan="5" class="empty-cell">មិនទាន់មានកំណត់ត្រា Webhook នៅឡើយទេ។</td></tr>`;
+      if (state.lastWebhookLogsHtml !== emptyHtml) {
+        state.lastWebhookLogsHtml = emptyHtml;
+        tbody.innerHTML = emptyHtml;
+      }
+      return;
+    }
+    const nextHtml = logs
+      .map((log) => {
+        const dirBadge =
+          log.direction === "incoming"
+            ? `<span class="badge badge-info">⬇️ Incoming</span>`
+            : `<span class="badge badge-credit">⬆️ Outgoing</span>`;
+        const statusBadge = log.ok
+          ? `<span class="badge badge-paid">${escapeHtml(log.status || "OK")}</span>`
+          : `<span class="badge badge-danger">${escapeHtml(log.status || "ERR")}</span>`;
+        return `
+          <tr>
+            <td>${escapeHtml(formatRelativeTime(log.timestamp))}</td>
+            <td>${dirBadge}</td>
+            <td class="mono-wrap">${escapeHtml(log.route || "-")}</td>
+            <td>${statusBadge}</td>
+            <td class="mono-wrap">${escapeHtml(log.detail || "-")}</td>
+          </tr>
+        `;
+      })
+      .join("");
+    if (state.lastWebhookLogsHtml !== nextHtml) {
+      state.lastWebhookLogsHtml = nextHtml;
+      tbody.innerHTML = nextHtml;
+    }
+  }
+
+  function renderOrdersTable() {
+    const tbody = $("orders-tbody");
+    if (!tbody) return;
+    const orders = state.recentOrders || [];
+    if (!orders.length) {
+      const emptyHtml = `<tr><td colspan="5" class="empty-cell">មិនទាន់មានការបញ្ជាទិញនៅឡើយទេ។</td></tr>`;
+      if (state.lastOrdersHtml !== emptyHtml) {
+        state.lastOrdersHtml = emptyHtml;
+        tbody.innerHTML = emptyHtml;
+      }
+      return;
+    }
+    const nextHtml = orders
+      .map((ord) => {
+        const st = ord.paymentStatus || "PENDING_VERIFICATION";
+        const badgeCls =
+          st === "PAID"
+            ? "badge-paid"
+            : st === "REJECTED"
+              ? "badge-danger"
+              : st === "MEMBER_REGISTERED"
+                ? "badge-info"
+                : "badge-free";
+        const amountStr = ord.payment
+          ? `$${Number(ord.payment.amountUsd || 0).toFixed(2)} (${Number(ord.payment.amountKhr || 0).toLocaleString()}៛)`
+          : "-";
+        const custName = ord.customer?.name || "-";
+        const custPhone = ord.customer?.phone || "-";
+        const oid = escapeHtml(ord.orderId);
+        const canConfirm = ord.gateMode === "payment" && st !== "PAID";
+
+        return `
+          <tr>
+            <td class="mono-wrap">${oid}<div class="view-chip">${escapeHtml(formatRelativeTime(ord.updatedAt || ord.createdAt))}</div></td>
+            <td><strong>${escapeHtml(custName)}</strong><div class="view-chip">📞 ${escapeHtml(custPhone)}</div></td>
+            <td>${escapeHtml(ord.payment?.planName || ord.gateMode || "-")}<div class="view-chip">${escapeHtml(amountStr)}</div></td>
+            <td><span class="badge ${badgeCls}">${escapeHtml(st)}</span></td>
+            <td>
+              ${
+                canConfirm
+                  ? `<div class="btn-row">
+                       <button type="button" class="btn btn-success-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="PAID">✅ អនុម័ត</button>
+                       <button type="button" class="btn btn-danger-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="REJECTED">❌ បដិសេធ</button>
+                     </div>`
+                  : `<span class="muted">-</span>`
+              }
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+    if (state.lastOrdersHtml !== nextHtml) {
+      state.lastOrdersHtml = nextHtml;
+      tbody.innerHTML = nextHtml;
+    }
+  }
+
+  function hydrateSettingsForm() {
+    const s = state.settings;
+    if (!s) return;
+
+    const whForm = $("telegram-config-form");
+    const whEditing = Boolean(whForm && document.activeElement && whForm.contains(document.activeElement));
+    if (!whEditing) {
+      if ($("wh-cfg-chat-id")) $("wh-cfg-chat-id").value = s.telegramChatId || "";
+      if ($("wh-cfg-public-base")) $("wh-cfg-public-base").value = s.publicBaseUrl || "";
+      if ($("wh-cfg-webhook-url")) $("wh-cfg-webhook-url").value = s.webhookUrl || "";
+      if ($("wh-cfg-webhook-format")) {
+        $("wh-cfg-webhook-format").value = s.webhookFormat === "multipart" ? "multipart" : "json";
+      }
+      if ($("wh-cfg-free-tg")) $("wh-cfg-free-tg").checked = s.freeTelegramDispatch !== false;
+    }
+
+    const tokenBadge = $("wh-cfg-token-badge");
+    const tokenHint = $("wh-cfg-token-hint");
+    if (tokenBadge) {
+      tokenBadge.className = s.telegramBotTokenConfigured ? "badge badge-paid" : "badge badge-danger";
+      tokenBadge.textContent = s.telegramBotTokenConfigured
+        ? `✅ Token: ${s.telegramBotTokenMasked || "Configured"}`
+        : "⚠️ មិនទាន់កំណត់ Bot Token";
+    }
+    if (tokenHint) {
+      tokenHint.textContent = s.telegramBotTokenConfigured
+        ? `ស្ថានភាព Token៖ កំពុងប្រើ (${s.telegramBotTokenMasked || "Configured"}) • Secret៖ ${s.telegramWebhookSecretConfigured ? "On" : "Off"}`
+        : "ស្ថានភាព Token៖ មិនទាន់មាន Token ក្នុង .env ឬ Admin Config ទេ។";
+    }
+
+    // Do not overwrite fields if the user is actively editing the settings form
+    const form = $("settings-form");
+    if (!form || !document.activeElement || !form.contains(document.activeElement)) {
+      if ($("set-bakong-id")) $("set-bakong-id").value = s.bakongId || "";
+      if ($("set-merchant-name")) $("set-merchant-name").value = s.merchantName || "";
+      if ($("set-credit-cost")) $("set-credit-cost").value = Number(s.defaultCreditCost || 1);
+      if ($("set-announcement")) $("set-announcement").value = s.announcementKm || "";
+      if ($("set-req-credit")) $("set-req-credit").checked = s.requireDownloadCredit !== false;
+      if ($("set-maintenance")) $("set-maintenance").checked = Boolean(s.maintenanceMode);
+    }
+
+    if ($("wh-check-url-input") && !$("wh-check-url-input").value && s.webhookUrl) {
+      $("wh-check-url-input").value = s.webhookUrl;
+    }
+  }
+
+  // ==================== ACTIONS ====================
+  async function grantCredits({ phone, delta, absoluteCredits, note, triggerBtn = null }) {
+    const cleanPhone = String(phone || "").trim();
+    if (!cleanPhone) {
+      showToast("សូមបញ្ចូលលេខទូរស័ព្ទ ឬ ID គណនីជាមុនសិន។", "error");
+      return;
+    }
+    const payload = { phone: cleanPhone, note: String(note || "").trim() };
+    if (absoluteCredits !== undefined) {
+      payload.credits = Number(absoluteCredits);
+    } else {
+      payload.delta = Number(delta);
+    }
+
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await apiRequest("/api/credits/grant", { method: "POST", body: payload });
+      state.drafts.delete(cleanPhone);
+      showToast(`✅ បានធ្វើបច្ចុប្បន្នភាព Credit ជូន ${res.phone} -> ${res.credits} Credit`, "success");
+      await loadOverview({ silent: true });
+    } catch (err) {
+      if (err.status !== 401) showToast(`❌ ផ្ដល់ Credit បរាជ័យ៖ ${err.message}`, "error");
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.querySelectorAll(".dashboard-section").forEach((sec) => {
+      const show = tab === "all" || sec.dataset.section === tab;
+      sec.classList.toggle("hidden", !show);
+    });
+  }
+
+  function setUserFilter(filterVal) {
+    state.filter = filterVal || "all";
+    document.querySelectorAll("#user-filter-pills .filter-pill").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.filter === state.filter);
+    });
+    loadFilteredUsersOnly();
+  }
+
+  function startAutoRefresh() {
+    stopAutoRefresh();
+    if (!state.autoRefresh || !state.secret) return;
+    state.refreshTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      loadOverview({ silent: true });
+    }, AUTO_REFRESH_MS);
+  }
+
+  function stopAutoRefresh() {
+    if (state.refreshTimer) {
+      clearInterval(state.refreshTimer);
+      state.refreshTimer = null;
+    }
+  }
+
+  function updateAutoRefreshUI() {
+    const pill = $("live-status-pill");
+    const label = $("live-sync-label");
+    const toggleBtn = $("btn-toggle-auto");
+    pill.classList.toggle("is-paused", !state.autoRefresh);
+    label.textContent = state.autoRefresh ? "Live 10s" : "ផ្អាក";
+    toggleBtn.textContent = state.autoRefresh ? "ផ្អាក" : "បន្ត";
+  }
+
+  // ==================== EVENT BINDINGS ====================
+  function bindEvents() {
+    $("btn-toggle-secret-vis").addEventListener("click", () => {
+      const inp = $("admin-secret-input");
+      inp.type = inp.type === "password" ? "text" : "password";
+    });
+
+    $("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const candidate = $("admin-secret-input").value.trim();
+      if (!candidate) return;
+      const loginBtn = $("btn-login");
+      loginBtn.disabled = true;
+      try {
+        const customUrl = $("backend-base-input") ? $("backend-base-input").value.trim() : "";
+        if (!state.backendConnected || customUrl) {
+          await resolveBackendBase(customUrl);
+        }
+        await apiRequest("/api/admin/panel", {
+          method: "POST",
+          body: { action: "overview" },
+          secretOverride: candidate
+        });
+        state.secret = candidate;
+        saveStoredSecret(candidate, $("remember-secret-check").checked);
+        $("admin-secret-input").value = "";
+        unlockDashboard();
+        await Promise.all([loadOverview(), loadWebhookInfo({ silent: true })]);
+        showToast("✅ ចូលប្រើប្រាស់ Admin Panel ជោគជ័យ!", "success");
+      } catch (err) {
+        const errEl = $("auth-error");
+        errEl.textContent = err.message || "លេខសម្ងាត់មិនត្រឹមត្រូវ";
+        errEl.classList.remove("hidden");
+      } finally {
+        loginBtn.disabled = false;
+      }
+    });
+
+    $("btn-logout").addEventListener("click", () => {
+      lockToAuthGate("");
+      showToast("🔒 បានចាក់សោ Admin Panel រួចរាល់។");
+    });
+
+    $("btn-toggle-auto").addEventListener("click", () => {
+      state.autoRefresh = !state.autoRefresh;
+      updateAutoRefreshUI();
+      if (state.autoRefresh) startAutoRefresh();
+      else stopAutoRefresh();
+    });
+
+    $("btn-refresh-all").addEventListener("click", async () => {
+      await Promise.all([loadOverview(), loadWebhookInfo({ silent: true })]);
+      showToast("🔄 បានធ្វើបច្ចុប្បន្នភាពទិន្នន័យរួចរាល់!", "success");
+    });
+
+    // Section tabs & quick stat-card filter shortcuts
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    document.querySelectorAll(".stat-card[data-quick-filter]").forEach((card) => {
+      const activate = () => {
+        if (state.activeTab !== "all" && state.activeTab !== "users") {
+          switchTab("users");
+        }
+        setUserFilter(card.dataset.quickFilter);
+      };
+      card.addEventListener("click", activate);
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
+      });
+    });
+
+    // User filters & search
+    document.querySelectorAll("#user-filter-pills .filter-pill").forEach((btn) => {
+      btn.addEventListener("click", () => setUserFilter(btn.dataset.filter));
+    });
+
+    $("user-search-input").addEventListener("input", (e) => {
+      state.query = e.target.value;
+      clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => {
+        loadFilteredUsersOnly();
+      }, 220);
+    });
+
+    // Prune offline sessions
+    $("btn-prune-sessions").addEventListener("click", async () => {
+      const btn = $("btn-prune-sessions");
+      btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/commands", {
+          method: "POST",
+          body: { command: "prune_offline_sessions", maxAgeMs: 90000 }
+        });
+        showToast(`🧹 បានសម្អាត ${res.removed} Session ផុតកំណត់ (នៅសល់ ${res.remaining})`, "success");
+        await loadOverview({ silent: true });
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ បរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Manual Credit Grant Form
+    $("manual-credit-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const phone = $("grant-phone-input").value.trim();
+      const mode = $("grant-mode-select").value;
+      const amount = Number($("grant-amount-input").value);
+      const note = $("grant-note-input").value.trim();
+      if (!Number.isFinite(amount)) {
+        showToast("ចំនួន Credit មិនត្រឹមត្រូវទេ។", "error");
+        return;
+      }
+      await grantCredits({
+        phone,
+        delta: mode === "delta" ? amount : undefined,
+        absoluteCredits: mode === "absolute" ? amount : undefined,
+        note,
+        triggerBtn: $("btn-manual-grant")
+      });
+    });
+
+    $("users-tbody").addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      if (!e.target.matches(".inline-credit-input, .inline-note-input")) return;
+      e.preventDefault();
+      const tr = e.target.closest("tr");
+      const btn = tr?.querySelector(".inline-grant-btn");
+      e.target.blur();
+      if (btn) btn.click();
+    });
+
+    // Delegated clicks inside Users Table (Quick presets + Inline grant)
+    $("users-tbody").addEventListener("click", async (e) => {
+      const presetBtn = e.target.closest("[data-quick-phone]");
+      if (presetBtn) {
+        const phone = presetBtn.dataset.quickPhone;
+        const delta = Number(presetBtn.dataset.quickDelta || 1);
+        const tr = presetBtn.closest("tr");
+        const note = tr?.querySelector(".inline-note-input")?.value.trim() || `បន្ថែម +${delta} ពី Admin`;
+        await grantCredits({ phone, delta, note, triggerBtn: presetBtn });
+        return;
+      }
+
+      const fillBtn = e.target.closest("[data-fill-phone]");
+      if (fillBtn) {
+        $("grant-phone-input").value = fillBtn.dataset.fillPhone || "";
+        $("grant-phone-input").focus();
+        return;
+      }
+
+      const grantBtn = e.target.closest(".inline-grant-btn");
+      if (grantBtn) {
+        const phone = grantBtn.dataset.phone;
+        const tr = grantBtn.closest("tr");
+        const amount = Number(tr?.querySelector(".inline-credit-input")?.value);
+        const note = tr?.querySelector(".inline-note-input")?.value.trim() || "";
+        if (!Number.isFinite(amount) || amount === 0) {
+          showToast("សូមបញ្ចូលចំនួន Credit ខុសពី 0។", "error");
+          return;
+        }
+        await grantCredits({ phone, delta: amount, note, triggerBtn: grantBtn });
+        return;
+      }
+
+      if (e.target.closest(".focus-manual-grant")) {
+        $("grant-phone-input").focus();
+      }
+    });
+
+    // Webhook Monitor buttons
+    $("btn-check-webhook-info").addEventListener("click", async () => {
+      const btn = $("btn-check-webhook-info");
+      btn.disabled = true;
+      await loadWebhookInfo();
+      btn.disabled = false;
+      showToast("📡 បានត្រួតពិនិត្យស្ថានភាព Webhook រួចរាល់!", "success");
+    });
+
+    $("btn-fill-recommended-wh").addEventListener("click", (e) => {
+      if (e.target.dataset.url) {
+        $("wh-set-url-input").value = e.target.dataset.url;
+      }
+    });
+
+    $("set-webhook-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = $("wh-set-url-input").value.trim();
+      if (!/^https:\/\/.+/i.test(url)) {
+        showToast("Webhook URL របស់ Telegram ត្រូវតែចាប់ផ្ដើមដោយ https://", "error");
+        return;
+      }
+      const btn = $("btn-set-webhook");
+      btn.disabled = true;
+      try {
+        const body = { url, dropPendingUpdates: $("wh-drop-pending").checked };
+        const sec = $("wh-secret-input").value.trim();
+        if (sec) body.secretToken = sec;
+        const res = await apiRequest("/api/admin/telegram/set-webhook", { method: "POST", body });
+        showToast(`🔗 បានកំណត់ Webhook ទៅ ${res.url} ជោគជ័យ!`, "success");
+        await Promise.all([loadWebhookInfo({ silent: true }), loadOverview({ silent: true })]);
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ កំណត់ Webhook បរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("btn-delete-webhook").addEventListener("click", async () => {
+      const ok = await askConfirm(
+        "លុប Telegram Webhook?",
+        "តើអ្នកពិតជាចង់លុប Webhook ចេញពី Telegram Bot មែនទេ?"
+      );
+      if (!ok) return;
+      const btn = $("btn-delete-webhook");
+      btn.disabled = true;
+      try {
+        await apiRequest("/api/admin/telegram/delete-webhook", {
+          method: "POST",
+          body: { dropPendingUpdates: $("wh-drop-pending").checked }
+        });
+        $("wh-set-url-input").value = "";
+        showToast("🗑️ បានលុប Telegram Webhook រួចរាល់!", "success");
+        await Promise.all([loadWebhookInfo({ silent: true }), loadOverview({ silent: true })]);
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ លុប Webhook បរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("check-url-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = $("wh-check-url-input").value.trim();
+      const resultEl = $("wh-check-url-result");
+      if (!/^https?:\/\/.+/i.test(url)) {
+        showToast("សូមបញ្ចូល URL ចាប់ផ្ដើមដោយ http:// ឬ https://", "error");
+        return;
+      }
+      const btn = $("btn-check-ext-url");
+      btn.disabled = true;
+      try {
+        const data = await apiRequest("/api/admin/telegram/check-url", {
+          method: "POST",
+          body: { url },
+          allowOkFalse: true
+        });
+        resultEl.textContent = JSON.stringify(data, null, 2);
+        resultEl.classList.remove("hidden");
+        showToast(
+          data.ok ? `⚡ Ping ជោគជ័យ HTTP ${data.status} (${data.latencyMs}ms)` : `⚠️ Ping បរាជ័យ (${data.error || `HTTP ${data.status}`})`,
+          data.ok ? "success" : "error"
+        );
+        await loadOverview({ silent: true });
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ Ping បរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("test-telegram-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("btn-send-tg-test");
+      btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/telegram/test", {
+          method: "POST",
+          body: {
+            chatId: $("tg-test-chat-input").value.trim() || undefined,
+            message: $("tg-test-msg-input").value.trim() || undefined
+          }
+        });
+        showToast(`📨 បានផ្ញើសារតេស្តជោគជ័យ (Message #${res.messageId})!`, "success");
+        await loadOverview({ silent: true });
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ ផ្ញើសារតេស្តបរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("btn-discover-chats").addEventListener("click", async () => {
+      const btn = $("btn-discover-chats");
+      const wrap = $("discovered-chats-wrap");
+      btn.disabled = true;
+      try {
+        const data = await apiRequest("/api/telegram/chats");
+        const chats = data.chats || [];
+        if (!chats.length) {
+          wrap.innerHTML = `<span class="muted">មិនទាន់រកឃើញ Chat ថ្មីទេ។ សូមផ្ញើ /start ទៅ Bot ជាមុនសិន។</span>`;
+        } else {
+          wrap.innerHTML = chats
+            .map((c) => {
+              const label = c.title || [c.firstName, c.lastName].filter(Boolean).join(" ") || c.username || c.id;
+              return `<button type="button" class="chat-chip" data-pick-chat="${escapeHtml(c.id)}">${escapeHtml(label)} (${escapeHtml(c.id)})</button>`;
+            })
+            .join("");
+        }
+        wrap.classList.remove("hidden");
+      } catch (err) {
+        if (err.status === 401) return;
+        const msg = String(err.message || "");
+        const hint = msg.toLowerCase().includes("webhook")
+          ? "មិនអាចទាញ getUpdates ខណៈ Webhook កំពុងសកម្ម (សូមលុប Webhook ជាបណ្ដោះអាសន្ន ឬវាយ Chat ID ដោយផ្ទាល់)។"
+          : msg;
+        showToast(`❌ ${hint}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("discovered-chats-wrap").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-pick-chat]");
+      if (!chip) return;
+      const cid = chip.dataset.pickChat || "";
+      $("tg-test-chat-input").value = cid;
+      if ($("wh-cfg-chat-id")) $("wh-cfg-chat-id").value = cid;
+      showToast(`✅ បានជ្រើសរើស Chat ID: ${cid}`, "success");
+    });
+
+    // Telegram Bot & Webhook Configuration Form (in Webhook section)
+    $("btn-toggle-wh-token-vis")?.addEventListener("click", () => {
+      const inp = $("wh-cfg-bot-token");
+      if (inp) inp.type = inp.type === "password" ? "text" : "password";
+    });
+
+    $("telegram-config-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("btn-save-wh-config");
+      const statusBox = $("wh-cfg-status-msg");
+      if (btn) btn.disabled = true;
+      try {
+        const body = {
+          telegramChatId: $("wh-cfg-chat-id").value.trim(),
+          publicBaseUrl: $("wh-cfg-public-base").value.trim(),
+          webhookUrl: $("wh-cfg-webhook-url").value.trim(),
+          webhookFormat: $("wh-cfg-webhook-format").value,
+          freeTelegramDispatch: $("wh-cfg-free-tg").checked
+        };
+        const newTok = $("wh-cfg-bot-token").value.trim();
+        const newSec = $("wh-cfg-secret").value.trim();
+        if (newTok) body.telegramBotToken = newTok;
+        if (newSec) body.telegramWebhookSecret = newSec;
+        if ($("wh-cfg-clear-secret")?.checked) {
+          body.clearTelegramWebhookSecret = true;
+        }
+
+        const res = await apiRequest("/api/admin/settings", { method: "POST", body });
+        state.settings = res.settings;
+        $("wh-cfg-bot-token").value = "";
+        $("wh-cfg-secret").value = "";
+        if ($("wh-cfg-clear-secret")) $("wh-cfg-clear-secret").checked = false;
+        if (body.webhookUrl && $("wh-check-url-input")) {
+          $("wh-check-url-input").value = body.webhookUrl;
+        }
+        if (statusBox) {
+          statusBox.className = "alert-box ok";
+          statusBox.textContent = "✅ បានរក្សាទុកការកំណត់ Telegram Bot & Webhook ចូលក្នុង Server Config រួចរាល់!";
+          statusBox.classList.remove("hidden");
+        }
+        showToast("💾 បានរក្សាទុកការកំណត់ Telegram & Webhook ជោគជ័យ!", "success");
+        await Promise.all([loadOverview({ silent: true }), loadWebhookInfo({ silent: true })]);
+      } catch (err) {
+        if (err.status !== 401) {
+          if (statusBox) {
+            statusBox.className = "alert-box";
+            statusBox.textContent = `❌ រក្សាទុកបរាជ័យ៖ ${err.message}`;
+            statusBox.classList.remove("hidden");
+          }
+          showToast(`❌ រក្សាទុកបរាជ័យ៖ ${err.message}`, "error");
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $("btn-test-wh-connection")?.addEventListener("click", async () => {
+      const btn = $("btn-test-wh-connection");
+      const statusBox = $("wh-cfg-status-msg");
+      const extUrl = $("wh-cfg-webhook-url")?.value.trim() || "";
+      const chatId = $("wh-cfg-chat-id")?.value.trim() || undefined;
+      const botToken = $("wh-cfg-bot-token")?.value.trim() || undefined;
+      btn.disabled = true;
+      if (statusBox) {
+        statusBox.className = "alert-box info";
+        statusBox.textContent = "⏳ កំពុងសាកល្បងភ្ជាប់ Bot & Webhook...";
+        statusBox.classList.remove("hidden");
+      }
+      try {
+        const msgs = [];
+        let hasError = false;
+        if (extUrl) {
+          const pingRes = await apiRequest("/api/admin/telegram/check-url", {
+            method: "POST",
+            body: { url: extUrl },
+            allowOkFalse: true
+          });
+          if (pingRes.ok) {
+            msgs.push(`External Webhook HTTP ${pingRes.status} (${pingRes.latencyMs}ms)`);
+          } else {
+            hasError = true;
+            msgs.push(`External Webhook បរាជ័យ (${pingRes.error || `HTTP ${pingRes.status}`})`);
+          }
+        }
+        try {
+          const tgRes = await apiRequest("/api/telegram/test", {
+            method: "POST",
+            body: {
+              botToken,
+              chatId,
+              message: "✅ តេស្តភ្ជាប់ការកំណត់ Telegram Bot Webhook ពី Admin Panel ជោគជ័យ!"
+            }
+          });
+          msgs.push(`Telegram Bot ផ្ញើសារជោគជ័យ (#${tgRes.messageId})`);
+        } catch (tgErr) {
+          if (tgErr.status === 401) throw tgErr;
+          if (!extUrl || state.settings?.telegramBotTokenConfigured || botToken) {
+            hasError = true;
+            msgs.push(`Telegram Bot: ${tgErr.message}`);
+          }
+        }
+        const summary = msgs.join(" • ") || "មិនទាន់មាន Bot Token ឬ External Webhook URL ទេ។";
+        if (statusBox) {
+          statusBox.className = `alert-box ${hasError ? "" : "ok"}`.trim();
+          statusBox.textContent = `${hasError ? "⚠️" : "✅"} ${summary}`;
+        }
+        showToast(summary, hasError ? "error" : "success");
+        await loadOverview({ silent: true });
+      } catch (err) {
+        if (err.status !== 401) {
+          if (statusBox) {
+            statusBox.className = "alert-box";
+            statusBox.textContent = `❌ សាកល្បងភ្ជាប់បរាជ័យ៖ ${err.message}`;
+          }
+          showToast(`❌ ${err.message}`, "error");
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Admin Controller Payload Extraction & Telegram Dispatch Tester
+    $("btn-test-payload-dispatch")?.addEventListener("click", async () => {
+      const btn = $("btn-test-payload-dispatch");
+      const fmt = $("wh-payload-test-format")?.value === "multipart" ? "multipart" : "json";
+      const outEl = $("wh-payload-test-result");
+      const chatId = $("wh-cfg-chat-id")?.value.trim() || "";
+      btn.disabled = true;
+      try {
+        const sampleOrder = {
+          orderId: `LBW-TEST-${Date.now().toString(36).toUpperCase()}`,
+          gateMode: "register",
+          exportWatermarkStatus: "CLEAN",
+          exportUnlockMethod: "telegram",
+          customer: { name: "តេស្ត Admin Controller", phone: "012000000", telegram: "@admin_test" },
+          cardData: {
+            occasionTitle: "សួស្ដីឆ្នាំថ្មី",
+            recipient: "អតិថិជនគំរូ",
+            sender: "ល្អមែន BW Studio",
+            role: "Admin Test"
+          },
+          design: { templateName: "Sample Test", bgId: "bg-royal-crimson", frameId: "frame-none" }
+        };
+
+        // Create a tiny 1x1 transparent PNG/WebP Blob so payload tests both text & image extraction
+        const sampleBytes = new Uint8Array([
+          137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+          0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0, 3, 1,
+          1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+        ]);
+        let reqBody;
+        if (fmt === "multipart") {
+          const fd = new FormData();
+          fd.append("order_json", JSON.stringify(sampleOrder));
+          if (chatId) fd.append("chat_id", chatId);
+          fd.append("card_image", new Blob([sampleBytes], { type: "image/png" }), `${sampleOrder.orderId}.png`);
+          reqBody = fd;
+        } else {
+          let b64 = "";
+          for (let i = 0; i < sampleBytes.length; i++) b64 += String.fromCharCode(sampleBytes[i]);
+          reqBody = {
+            order_data: sampleOrder,
+            ...(chatId ? { chatId } : {}),
+            card_image_base64: `data:image/png;base64,${btoa(b64)}`
+          };
+        }
+
+        const res = await apiRequest("/api/admin/telegram/dispatch", {
+          method: "POST",
+          body: reqBody,
+          allowOkFalse: true
+        });
+        if (outEl) {
+          outEl.textContent = JSON.stringify(res, null, 2);
+          outEl.classList.remove("hidden");
+        }
+        const okAny = Boolean(res.telegramDispatched || res.externalWebhookDispatched);
+        showToast(
+          okAny
+            ? `🚀 Admin Controller បានទទួល Payload និងបញ្ជូនជោគជ័យ (${res.orderId})!`
+            : `ℹ️ បានទទួល Payload (${res.orderId}) — ${res.telegramError || "មិនទាន់កំណត់ Bot Token / Webhook URL"}`,
+          res.telegramError ? "error" : "success"
+        );
+        await loadOverview({ silent: true });
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ សាកល្បង Payload បរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("btn-jump-webhook-tab")?.addEventListener("click", () => {
+      switchTab("webhook");
+    });
+
+    // Order approval / rejection
+    $("orders-tbody").addEventListener("click", async (e) => {
+      const btn = e.target.closest(".order-confirm-btn");
+      if (!btn) return;
+      const orderId = btn.dataset.orderId;
+      const status = btn.dataset.status === "REJECTED" ? "REJECTED" : "PAID";
+      const ok = await askConfirm(
+        status === "PAID" ? "អនុម័តការទូទាត់ KHQR?" : "បដិសេធការទូទាត់ KHQR?",
+        `តើអ្នកចង់កំណត់ស្ថានភាពសម្រាប់ ${orderId} ទៅជា ${status} មែនទេ?`
+      );
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        await apiRequest("/api/khqr/confirm", {
+          method: "POST",
+          body: { orderId, status }
+        });
+        showToast(`✅ បានកំណត់ ${orderId} -> ${status}`, "success");
+        await loadOverview({ silent: true });
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ បរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // System & KHQR Settings Form
+    $("settings-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("btn-save-settings");
+      btn.disabled = true;
+      try {
+        const body = {
+          bakongId: $("set-bakong-id").value.trim(),
+          merchantName: $("set-merchant-name").value.trim(),
+          defaultCreditCost: Number($("set-credit-cost").value) || 1,
+          announcementKm: $("set-announcement").value.trim(),
+          requireDownloadCredit: $("set-req-credit").checked,
+          maintenanceMode: $("set-maintenance").checked
+        };
+
+        const res = await apiRequest("/api/admin/settings", { method: "POST", body });
+        state.settings = res.settings;
+        showToast("💾 បានរក្សាទុកការកំណត់ប្រព័ន្ធជោគជ័យ!", "success");
+        await Promise.all([loadOverview({ silent: true }), loadWebhookInfo({ silent: true })]);
+      } catch (err) {
+        if (err.status !== 401) showToast(`❌ រក្សាទុកបរាជ័យ៖ ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Confirm modal actions
+    $("btn-confirm-cancel").addEventListener("click", () => closeConfirm(false));
+    $("btn-confirm-ok").addEventListener("click", () => closeConfirm(true));
+    $("confirm-modal").addEventListener("click", (e) => {
+      if (e.target === $("confirm-modal")) closeConfirm(false);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.secret && state.autoRefresh) {
+        loadOverview({ silent: true });
+      }
+    });
+  }
+
+  // ==================== BOOTSTRAP ====================
+  async function init() {
+    bindEvents();
+    await resolveBackendBase();
+    const saved = loadStoredSecret();
+    if (!saved) {
+      lockToAuthGate("");
+      return;
+    }
+    try {
+      await apiRequest("/api/admin/panel", {
+        method: "POST",
+        body: { action: "overview" },
+        secretOverride: saved
+      });
+      state.secret = saved;
+      unlockDashboard();
+      await Promise.all([loadOverview({ silent: true }), loadWebhookInfo({ silent: true })]);
+    } catch {
+      lockToAuthGate("");
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})(window);
