@@ -1,0 +1,242 @@
+"use strict";
+
+const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { createAdminServer } = require("./server");
+
+function createMockPgPool() {
+  const tables = {
+    app_meta: new Map(),
+    accounts: new Map(),
+    orders: new Map(),
+    presence_sessions: new Map(),
+    auth_sessions: new Map(),
+    telegram_connects: new Map(),
+    work_history: [],
+    webhook_logs: []
+  };
+
+  const execSql = async (rawSql, params = []) => {
+    const compact = String(rawSql || "").replace(/--[^\r\n]*/g, "").trim().replace(/\s+/g, " ");
+    if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(compact) || /^CREATE\s+(TABLE|INDEX)/i.test(compact)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT key, value FROM app_meta$/i.test(compact)) {
+      return { rows: Array.from(tables.app_meta.values()), rowCount: tables.app_meta.size };
+    }
+    const metaSel = compact.match(/^SELECT value FROM app_meta WHERE key = '([a-z_]+)'/i);
+    if (metaSel) {
+      const row = tables.app_meta.get(metaSel[1]);
+      return { rows: row ? [{ value: row.value }] : [], rowCount: row ? 1 : 0 };
+    }
+    const metaIns = compact.match(/^INSERT INTO app_meta .* VALUES \('([a-z_]+)', \$1::jsonb/i);
+    if (metaIns) {
+      const key = metaIns[1];
+      if (!/ON CONFLICT \(key\) DO NOTHING/i.test(compact) || !tables.app_meta.has(key)) {
+        tables.app_meta.set(key, { key, value: JSON.parse(String(params[0])) });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT \* FROM accounts$/i.test(compact)) {
+      return { rows: Array.from(tables.accounts.values()), rowCount: tables.accounts.size };
+    }
+    if (/^SELECT \* FROM accounts WHERE account_key = \$1/i.test(compact)) {
+      const row = tables.accounts.get(params[0]);
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
+    if (/^INSERT INTO accounts /i.test(compact)) {
+      tables.accounts.set(params[0], {
+        account_key: params[0],
+        name: params[1],
+        telegram: params[2],
+        telegram_username: params[3],
+        telegram_link: params[4],
+        telegram_id: params[5],
+        telegram_verified: Boolean(params[6]),
+        telegram_verified_at: params[7],
+        pin_salt: params[8],
+        pin_hash: params[9],
+        credits: Number(params[10]) || 0,
+        unlocked_order_ids: JSON.parse(String(params[11] || "[]")),
+        last_note: params[12],
+        last_seen_at: params[13],
+        last_login_at: params[14],
+        created_at: tables.accounts.get(params[0])?.created_at || params[15],
+        updated_at: params[16]
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT \* FROM orders$/i.test(compact)) {
+      return { rows: Array.from(tables.orders.values()), rowCount: tables.orders.size };
+    }
+    if (/^INSERT INTO orders /i.test(compact)) {
+      tables.orders.set(params[0], {
+        order_id: params[0],
+        payment_status: params[1],
+        khqr_md5: params[2],
+        customer_phone: params[3],
+        credit_unlocked: Boolean(params[4]),
+        unlocked_by_phone: params[5],
+        telegram_paid_notified: Boolean(params[6]),
+        payload: JSON.parse(String(params[7] || "{}")),
+        created_at: tables.orders.get(params[0])?.created_at || params[8],
+        updated_at: params[9]
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT \* FROM presence_sessions$/i.test(compact)) {
+      return { rows: Array.from(tables.presence_sessions.values()), rowCount: tables.presence_sessions.size };
+    }
+    if (/^DELETE FROM (auth_sessions|telegram_connects)/i.test(compact)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT \* FROM (auth_sessions|telegram_connects)/i.test(compact)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT \* FROM work_history /i.test(compact)) {
+      return { rows: tables.work_history, rowCount: tables.work_history.length };
+    }
+    if (/^SELECT .* FROM webhook_logs /i.test(compact)) {
+      return { rows: tables.webhook_logs.slice(0, 30), rowCount: tables.webhook_logs.length };
+    }
+    if (/^INSERT INTO webhook_logs /i.test(compact)) {
+      tables.webhook_logs.unshift({
+        id: params[0],
+        timestamp: params[1],
+        direction: params[2],
+        route: params[3],
+        ok: Boolean(params[4]),
+        status: params[5],
+        detail: params[6]
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^DELETE FROM webhook_logs /i.test(compact)) {
+      tables.webhook_logs = tables.webhook_logs.slice(0, 30);
+      return { rows: [], rowCount: 0 };
+    }
+    throw new Error(`Unhandled SQL in admin test mock pool: ${compact}`);
+  };
+
+  return {
+    tables,
+    query: (sql, params) => execSql(sql, params),
+    connect: async () => ({
+      query: (sql, params) => execSql(sql, params),
+      release: () => {}
+    }),
+    end: async () => {}
+  };
+}
+
+async function runTests() {
+  const pgPool = createMockPgPool();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "laormen-admin-test-"));
+  const { server, store, ready } = createAdminServer({
+    pgPool,
+    configOverrides: {
+      PORT: "0",
+      ADMIN_SECRET: "admin-secret-test",
+      BAKONG_ID: "laormen_bw@aclb",
+      MEDIA_DIR: tmpDir
+    },
+    fetchFn: async () => new Response(JSON.stringify({ ok: true, result: { id: 1, username: "test_bot" } }), { status: 200 })
+  });
+
+  await ready;
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    // 1. Static files served and sensitive files blocked
+    assert.strictEqual((await fetch(`${baseUrl}/`)).status, 200);
+    assert.strictEqual((await fetch(`${baseUrl}/admin.css`)).status, 200);
+    assert.strictEqual((await fetch(`${baseUrl}/admin.js`)).status, 200);
+    assert.strictEqual((await fetch(`${baseUrl}/controller.js`)).status, 403);
+    assert.strictEqual((await fetch(`${baseUrl}/backend/config.js`)).status, 403);
+    assert.strictEqual((await fetch(`${baseUrl}/api/index.js`)).status, 403);
+
+    // 2. Health endpoint works for admin.js auto-detection
+    const health = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
+    assert.strictEqual(health.ok, true);
+    assert.strictEqual(health.service, "laormen-bw-backend");
+    assert.strictEqual(health.databaseConnected, true);
+
+    // 3. Unauthorized access rejected; valid X-Admin-Secret works
+    assert.strictEqual(
+      (await fetch(`${baseUrl}/api/admin/panel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "overview" })
+      })).status,
+      401
+    );
+
+    const overview = await fetch(`${baseUrl}/api/admin/panel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+      body: JSON.stringify({ action: "overview" })
+    }).then((r) => r.json());
+    assert.strictEqual(overview.ok, true);
+    assert.strictEqual(overview.action, "overview");
+
+    // 4. Grant credits & save settings persist to shared PostgreSQL
+    const grant = await fetch(`${baseUrl}/api/credits/grant`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+      body: JSON.stringify({ phone: "012345678", delta: 5, note: "Admin grant test" })
+    }).then((r) => r.json());
+    assert.strictEqual(grant.ok, true);
+    assert.strictEqual(grant.credits, 5);
+    assert.strictEqual(store.getCredits("012345678"), 5);
+
+    const savedSettings = await fetch(`${baseUrl}/api/admin/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+      body: JSON.stringify({ merchantName: "SHARED DB STUDIO", defaultCreditCost: 2 })
+    }).then((r) => r.json());
+    assert.strictEqual(savedSettings.ok, true);
+    assert.strictEqual(savedSettings.settings.merchantName, "SHARED DB STUDIO");
+
+    // 5. Vercel __api_path rewrite + vercel.json + api/index.js check
+    const viaRewrite = await fetch(
+      `${baseUrl}/api/index.js?__api_path=${encodeURIComponent("/api/admin/overview")}`,
+      { headers: { "X-Admin-Secret": "admin-secret-test" } }
+    ).then((r) => r.json());
+    assert.strictEqual(viaRewrite.ok, true);
+    assert.strictEqual(viaRewrite.settings.merchantName, "SHARED DB STUDIO");
+
+    const vercelCfg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "vercel.json"), "utf8"));
+    assert.strictEqual(vercelCfg.version, 2);
+    assert.strictEqual(typeof require("../api/index.js"), "function");
+
+    // 6. Missing DATABASE_URL does not crash admin UI serving
+    const missingDb = createAdminServer({
+      configOverrides: { PORT: "0", DATABASE_URL: "", POSTGRES_URL: "", PGHOST: "", PGDATABASE: "" }
+    });
+    await missingDb.ready.catch(() => {});
+    await new Promise((resolve) => missingDb.server.listen(0, "127.0.0.1", resolve));
+    const missingBase = `http://127.0.0.1:${missingDb.server.address().port}`;
+    try {
+      assert.strictEqual((await fetch(`${missingBase}/`)).status, 200);
+      const hDown = await fetch(`${missingBase}/api/health`);
+      assert.strictEqual(hDown.status, 503);
+      const hBody = await hDown.json();
+      assert.strictEqual(hBody.service, "laormen-bw-backend");
+    } finally {
+      missingDb.server.close();
+    }
+
+    console.log("ALL_ADMIN_TESTS_PASSED");
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

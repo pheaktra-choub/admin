@@ -3,9 +3,9 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { verifyKhqrPayment } = require("../backend/khqr");
-const { normalizeAccountKey, normalizeTelegramContact } = require("../backend/store");
-const { TelegramClient, escapeHtml } = require("../backend/telegram");
+const { verifyKhqrPayment } = require("./backend/khqr");
+const { normalizeAccountKey, normalizeTelegramContact } = require("./backend/store");
+const { TelegramClient, escapeHtml } = require("./backend/telegram");
 
 const SAFE_IMAGE_EXT = new Set(["webp", "png", "jpg", "jpeg"]);
 const SESSION_COOKIE_NAME = "lbw_session";

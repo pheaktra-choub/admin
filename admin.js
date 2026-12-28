@@ -156,13 +156,18 @@
     try {
       const resp = await fetch(`${clean}/api/health`, {
         method: "GET",
-        signal: AbortSignal.timeout(2500)
+        signal: AbortSignal.timeout(4000)
       });
-      if (!resp.ok) return false;
       const data = await resp.json().catch(() => null);
-      return Boolean(data && data.ok && data.service === "laormen-bw-backend");
+      if (resp.ok && data && data.ok && data.service === "laormen-bw-backend") {
+        return { reachable: true, dbOk: true };
+      }
+      if (resp.status === 503 && data && data.service === "laormen-bw-backend") {
+        return { reachable: true, dbOk: false, error: data.error || "Database unavailable" };
+      }
+      return { reachable: false, dbOk: false };
     } catch {
-      return false;
+      return { reachable: false, dbOk: false };
     }
   }
 
@@ -182,13 +187,18 @@
   async function resolveBackendBase(explicitOverride = "") {
     const override = normalizeBaseUrl(explicitOverride);
     if (override) {
-      if (await probeBackendHealth(override)) {
+      const probe = await probeBackendHealth(override);
+      if (probe.reachable) {
         state.apiBase = override;
         state.backendConnected = true;
         try {
           localStorage.setItem(BACKEND_URL_KEY, override);
         } catch { }
-        updateBackendBadge("ok", `🟢 ភ្ជាប់ទៅ Backend: ${override}`, true);
+        if (probe.dbOk) {
+          updateBackendBadge("ok", `🟢 ភ្ជាប់ទៅ Backend: ${override}`, true);
+        } else {
+          updateBackendBadge("warn", `🟡 ភ្ជាប់ Backend (${override}) បាន ប៉ុន្តែ Database មានបញ្ហា៖ ${probe.error}`, true);
+        }
         return override;
       }
       state.backendConnected = false;
@@ -206,11 +216,18 @@
     const staticPreviewPorts = new Set(["5500", "5501", "5502", "5173", "4173", "8080", "8000"]);
     const isStaticPreview = Boolean(loc && staticPreviewPorts.has(String(loc.port || "")));
 
-    if (origin && !isStaticPreview && (await probeBackendHealth(origin))) {
-      state.apiBase = origin;
-      state.backendConnected = true;
-      updateBackendBadge("ok", `🟢 ភ្ជាប់ជាមួយ Backend Server (${origin})`, false);
-      return origin;
+    if (origin && !isStaticPreview) {
+      const originProbe = await probeBackendHealth(origin);
+      if (originProbe.reachable) {
+        state.apiBase = origin;
+        state.backendConnected = true;
+        if (originProbe.dbOk) {
+          updateBackendBadge("ok", `🟢 ភ្ជាប់ជាមួយ Backend Server (${origin})`, false);
+        } else {
+          updateBackendBadge("warn", `🟡 ភ្ជាប់ Admin Backend បាន ប៉ុន្តែ Database មានបញ្ហា៖ ${originProbe.error}`, false);
+        }
+        return origin;
+      }
     }
 
     let savedCustom = "";
@@ -228,13 +245,16 @@
 
     for (const candidate of candidates) {
       if (candidate === origin) continue;
-      if (await probeBackendHealth(candidate)) {
+      const candProbe = await probeBackendHealth(candidate);
+      if (candProbe.reachable) {
         state.apiBase = candidate;
         state.backendConnected = true;
         if ($("backend-base-input")) $("backend-base-input").value = candidate;
         updateBackendBadge(
           "warn",
-          `🟡 កំពុងបើកតាម Static Preview (${origin || "file://"}) — បានភ្ជាប់ API ទៅ ${candidate} ដោយស្វ័យប្រវត្តិ។`,
+          candProbe.dbOk
+            ? `🟡 កំពុងបើកតាម Static Preview (${origin || "file://"}) — បានភ្ជាប់ API ទៅ ${candidate} ដោយស្វ័យប្រវត្តិ។`
+            : `🟡 ភ្ជាប់ API ទៅ ${candidate} បាន ប៉ុន្តែ Database មានបញ្ហា៖ ${candProbe.error}`,
           true
         );
         return candidate;
@@ -1452,6 +1472,10 @@
   // ==================== BOOTSTRAP ====================
   async function init() {
     bindEvents();
+    const mainSiteLink = $("main-site-link");
+    if (mainSiteLink && global.location && /^(localhost|127\.0\.0\.1)$/i.test(global.location.hostname || "")) {
+      mainSiteLink.href = "http://localhost:3000/";
+    }
     await resolveBackendBase();
     const saved = loadStoredSecret();
     if (!saved) {

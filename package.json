@@ -1,0 +1,16 @@
+{
+  "name": "laormen-bw-admin",
+  "version": "1.0.0",
+  "description": "Standalone Admin Panel and serverless backend for Laormen BW",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node backend/test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}
