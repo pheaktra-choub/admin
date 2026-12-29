@@ -513,16 +513,94 @@ function createAdminController({
     return settings;
   }
 
+  function sanitizeOrderForOverview(order) {
+    if (!order || typeof order !== "object") return order;
+    const {
+      receiptImageDataUrl,
+      cardImageDataUrl,
+      paymentSlip,
+      ...rest
+    } = order;
+    const hasSlip = Boolean(
+      receiptImageDataUrl ||
+        order.receiptSubmitted ||
+        (paymentSlip && typeof paymentSlip === "object" && paymentSlip.dataUrl)
+    );
+    return {
+      ...rest,
+      hasReceiptSlip: hasSlip,
+      receiptSubmitted: hasSlip,
+      receiptSubmittedAt: order.receiptSubmittedAt || "",
+      receiptAccountName: order.receiptAccountName || order.customer?.payerAccountName || "",
+      receiptFilename: order.receiptFilename || "",
+      receiptMimeType: order.receiptMimeType || "",
+      receiptSizeBytes: Number(order.receiptSizeBytes || 0) || 0
+    };
+  }
+
   function getOverview(filter = "all", query = "") {
     const summary = store.getAdminUsersSummary();
     const hasFilter = (filter && filter !== "all") || Boolean(query);
     const users = hasFilter ? store.filterAdminUsers(summary.users, filter, query) : summary.users;
+    const allOrders = store.listOrders();
+    const recentOrders = allOrders.slice(0, 30).map(sanitizeOrderForOverview);
+    const pendingReceiptCount = allOrders.filter(
+      (o) =>
+        Boolean(o.receiptImageDataUrl || o.receiptSubmitted) &&
+        o.paymentStatus !== "PAID" &&
+        o.paymentStatus !== "REJECTED"
+    ).length;
+    const totalReceiptsCount = allOrders.filter((o) =>
+      Boolean(o.receiptImageDataUrl || o.receiptSubmitted)
+    ).length;
     return {
-      stats: summary.stats,
+      stats: {
+        ...(summary.stats || {}),
+        pendingReceiptCount,
+        totalReceiptsCount
+      },
       users,
-      recentOrders: store.listOrders().slice(0, 30),
+      recentOrders,
       webhookLogs: store.listWebhookLogs(30),
       settings: getSanitizedSettings()
+    };
+  }
+
+  function getOrderReceipt(orderId) {
+    const cleanId = String(orderId || "").trim();
+    if (!cleanId) {
+      const err = new Error("orderId is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    const order = store.getOrder(cleanId);
+    if (!order) {
+      const err = new Error("Order not found");
+      err.statusCode = 404;
+      throw err;
+    }
+    const receiptDataUrl = String(
+      order.receiptImageDataUrl ||
+        (order.paymentSlip && typeof order.paymentSlip === "object" ? order.paymentSlip.dataUrl : "") ||
+        ""
+    ).trim();
+    if (!receiptDataUrl) {
+      const err = new Error("មិនមានរូបភាពវិក្កយបត្រសម្រាប់ Order នេះទេ");
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      orderId: order.orderId,
+      paymentStatus: order.paymentStatus || "PENDING_VERIFICATION",
+      receiptSubmitted: true,
+      receiptSubmittedAt: order.receiptSubmittedAt || order.updatedAt || order.createdAt || "",
+      receiptAccountName: order.receiptAccountName || order.customer?.payerAccountName || "",
+      receiptFilename: order.receiptFilename || "payment-receipt.jpg",
+      receiptMimeType: order.receiptMimeType || "image/jpeg",
+      receiptSizeBytes: Number(order.receiptSizeBytes || 0) || 0,
+      receiptImageDataUrl: receiptDataUrl,
+      customer: order.customer || {},
+      payment: order.payment || {}
     };
   }
 
@@ -1723,6 +1801,7 @@ function createAdminController({
     getSanitizedSettings,
     saveSettings,
     getOverview,
+    getOrderReceipt,
     getUsers,
     getFreeDownloadStats,
     grantAccountCredits,

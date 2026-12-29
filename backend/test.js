@@ -200,6 +200,46 @@ async function runTests() {
     assert.strictEqual(savedSettings.ok, true);
     assert.strictEqual(savedSettings.settings.merchantName, "SHARED DB STUDIO");
 
+    // 4b. KHQR receipt visibility in Admin overview + on-demand receipt loading endpoint
+    {
+      const sampleReceiptDataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+      await store.upsertOrder("LBW-RECEIPT-ADMIN-1", {
+        gateMode: "payment",
+        paymentStatus: "PENDING_VERIFICATION",
+        customer: { name: "តេស្ត វិក្កយបត្រ", phone: "0972002227", payerAccountName: "Sokha ABA" },
+        payment: { planId: "credit-1", planName: "១ Credit", amountUsd: 1, amountKhr: 4000 },
+        receiptSubmitted: true,
+        receiptSubmittedAt: new Date().toISOString(),
+        receiptAccountName: "Sokha ABA",
+        receiptFilename: "slip.png",
+        receiptMimeType: "image/png",
+        receiptImageDataUrl: sampleReceiptDataUrl
+      });
+
+      const ovWithReceipt = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(ovWithReceipt.ok, true);
+      assert.strictEqual(ovWithReceipt.stats.pendingReceiptCount, 1);
+      const ordSummary = ovWithReceipt.recentOrders.find((o) => o.orderId === "LBW-RECEIPT-ADMIN-1");
+      assert.ok(ordSummary, "Receipt order should appear in Admin recentOrders");
+      assert.strictEqual(ordSummary.hasReceiptSlip, true);
+      assert.strictEqual(ordSummary.receiptAccountName, "Sokha ABA");
+      assert.strictEqual(ordSummary.receiptImageDataUrl, undefined, "Overview must strip heavy base64 payload");
+
+      const unauthReceipt = await fetch(`${baseUrl}/api/admin/orders/receipt?orderId=LBW-RECEIPT-ADMIN-1`);
+      assert.strictEqual(unauthReceipt.status, 401);
+
+      const loadedReceipt = await fetch(`${baseUrl}/api/admin/orders/receipt?orderId=LBW-RECEIPT-ADMIN-1`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(loadedReceipt.ok, true);
+      assert.strictEqual(loadedReceipt.orderId, "LBW-RECEIPT-ADMIN-1");
+      assert.strictEqual(loadedReceipt.receiptAccountName, "Sokha ABA");
+      assert.strictEqual(loadedReceipt.receiptImageDataUrl, sampleReceiptDataUrl);
+    }
+
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check
     const viaRewrite = await fetch(
       `${baseUrl}/api/index.js?__api_path=${encodeURIComponent("/api/admin/overview")}`,

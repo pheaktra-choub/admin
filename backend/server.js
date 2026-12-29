@@ -55,6 +55,7 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin": ["GET", "POST"],
   "/api/admin/panel": ["GET", "POST"],
   "/api/admin/overview": ["GET", "POST"],
+  "/api/admin/orders/receipt": ["GET", "POST"],
   "/api/admin/users": ["GET", "POST"],
   "/api/admin/downloads/free-stats": ["GET", "POST"],
   "/api/admin/settings": ["GET", "POST"],
@@ -451,6 +452,15 @@ function createAdminServer(options = {}) {
         const filterVal = String(body.filter || urlObj.searchParams.get("filter") || "all").trim();
         const qVal = String(body.q || urlObj.searchParams.get("q") || "").trim();
         sendJson(res, 200, { ok: true, ...adminController.getOverview(filterVal, qVal) }, corsOrigin);
+        return;
+      }
+
+      if ((req.method === "GET" || req.method === "POST") && pathname === "/api/admin/orders/receipt") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = req.method === "POST" ? await parseJsonBody(req) : {};
+        const orderId = String(body.orderId || urlObj.searchParams.get("orderId") || "").trim();
+        const receipt = adminController.getOrderReceipt(orderId);
+        sendJson(res, 200, { ok: true, ...receipt }, corsOrigin);
         return;
       }
 

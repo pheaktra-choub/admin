@@ -37,7 +37,10 @@
     webhookMeta: null,
     settings: null,
     drafts: new Map(), // phone -> { amount, note }
-    confirmResolver: null
+    confirmResolver: null,
+    knownReceiptOrderIds: null,
+    latestPendingReceiptOrderId: "",
+    activeReceiptOrderId: ""
   };
 
   const $ = (id) => document.getElementById(id);
@@ -358,6 +361,26 @@
       state.webhookLogs = Array.isArray(data.webhookLogs) ? data.webhookLogs : [];
       state.settings = data.settings || {};
 
+      const currentReceiptIds = new Set(
+        state.recentOrders.filter((o) => o && o.hasReceiptSlip).map((o) => String(o.orderId))
+      );
+      if (state.knownReceiptOrderIds !== null) {
+        const newlyArrived = state.recentOrders.filter(
+          (o) =>
+            o &&
+            o.hasReceiptSlip &&
+            o.paymentStatus !== "PAID" &&
+            o.paymentStatus !== "REJECTED" &&
+            !state.knownReceiptOrderIds.has(String(o.orderId))
+        );
+        if (newlyArrived.length > 0) {
+          const newest = newlyArrived[0];
+          const who = newest.receiptAccountName || newest.customer?.name || newest.orderId;
+          showToast(`📥 មានអតិថិជនផ្ញើវិក្កយបត្រថ្មីចូល៖ ${who} (${newest.orderId})!`, "success");
+        }
+      }
+      state.knownReceiptOrderIds = currentReceiptIds;
+
       if (state.filter !== "all" || state.query.trim()) {
         const qs = new URLSearchParams({ filter: state.filter, q: state.query.trim() });
         const filtered = await apiRequest(`/api/admin/users?${qs.toString()}`);
@@ -368,6 +391,7 @@
       }
 
       renderStats();
+      renderReceiptNotifications();
       renderFilterCounts();
       renderUsersTableSafely();
       renderWebhookLogs();
@@ -708,6 +732,45 @@
     }
   }
 
+  function renderReceiptNotifications() {
+    const orders = state.recentOrders || [];
+    const pendingReceipts = orders.filter(
+      (o) =>
+        o &&
+        o.hasReceiptSlip &&
+        o.paymentStatus !== "PAID" &&
+        o.paymentStatus !== "REJECTED"
+    );
+    const pendingCount = Number(
+      state.stats?.pendingReceiptCount !== undefined ? state.stats.pendingReceiptCount : pendingReceipts.length
+    );
+    const latest = pendingReceipts[0] || orders.find((o) => o && o.hasReceiptSlip) || null;
+    state.latestPendingReceiptOrderId = latest ? String(latest.orderId) : "";
+
+    const tabBadge = $("tab-orders-receipt-badge");
+    if (tabBadge) {
+      tabBadge.textContent = String(pendingCount);
+      tabBadge.classList.toggle("hidden", pendingCount <= 0);
+    }
+
+    const banner = $("receipt-alert-banner");
+    const titleEl = $("receipt-alert-title");
+    const descEl = $("receipt-alert-desc");
+    if (banner) {
+      banner.classList.toggle("hidden", pendingCount <= 0);
+    }
+    if (pendingCount > 0 && latest) {
+      if (titleEl) {
+        titleEl.textContent = `📥 មានវិក្កយបត្របង់ប្រាក់ថ្មីចំនួន ${pendingCount} ចូលមក!`;
+      }
+      if (descEl) {
+        const acct = latest.receiptAccountName || latest.customer?.name || "-";
+        const timePart = latest.receiptSubmittedAt ? formatRelativeTime(latest.receiptSubmittedAt) : "ថ្មីៗនេះ";
+        descEl.textContent = `ចុងក្រោយ៖ ${acct} • ${latest.orderId} (${timePart}) — ចុចដើម្បី Load មើលរូបភាពវិក្កយបត្រ`;
+      }
+    }
+  }
+
   function renderOrdersTable() {
     const tbody = $("orders-tbody");
     if (!tbody) return;
@@ -738,20 +801,38 @@
         const custPhone = ord.customer?.phone || "-";
         const oid = escapeHtml(ord.orderId);
         const canConfirm = ord.gateMode === "payment" && st !== "PAID";
+        const hasReceipt = Boolean(ord.hasReceiptSlip);
+        const receiptAcct = ord.receiptAccountName || ord.customer?.payerAccountName || "";
+        const receiptMetaHtml = hasReceipt
+          ? `<div class="view-chip"><span class="badge badge-receipt">📥 មានវិក្កយបត្រចូល</span></div>
+             <div class="view-chip">🧾 ${escapeHtml(receiptAcct || custName)}${ord.receiptSubmittedAt ? ` • ${escapeHtml(formatRelativeTime(ord.receiptSubmittedAt))}` : ""}</div>`
+          : "";
+
+        const actionBtns = [];
+        if (hasReceipt) {
+          actionBtns.push(
+            `<button type="button" class="btn btn-outline btn-xs order-view-receipt-btn" data-order-id="${oid}">🖼️ Load វិក្កយបត្រ</button>`
+          );
+        }
+        if (canConfirm) {
+          actionBtns.push(
+            `<button type="button" class="btn btn-success-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="PAID">✅ អនុម័ត</button>`
+          );
+          actionBtns.push(
+            `<button type="button" class="btn btn-danger-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="REJECTED">❌ បដិសេធ</button>`
+          );
+        }
 
         return `
-          <tr>
+          <tr class="${hasReceipt && canConfirm ? "order-row-has-receipt" : ""}">
             <td class="td-stack mono-wrap" data-label="លេខកូដ Order">${oid}<div class="view-chip">${escapeHtml(formatRelativeTime(ord.updatedAt || ord.createdAt))}</div></td>
             <td data-label="អតិថិជន"><strong>${escapeHtml(custName)}</strong><div class="view-chip">📞 ${escapeHtml(custPhone)}</div></td>
             <td data-label="គម្រោង / ទឹកប្រាក់">${escapeHtml(ord.payment?.planName || ord.gateMode || "-")}<div class="view-chip">${escapeHtml(amountStr)}</div></td>
-            <td data-label="ស្ថានភាពទូទាត់"><span class="badge ${badgeCls}">${escapeHtml(st)}</span></td>
+            <td class="td-stack" data-label="ស្ថានភាព &amp; វិក្កយបត្រ"><span class="badge ${badgeCls}">${escapeHtml(st)}</span>${receiptMetaHtml}</td>
             <td class="td-stack" data-label="សកម្មភាព">
               ${
-                canConfirm
-                  ? `<div class="btn-row order-action-row">
-                       <button type="button" class="btn btn-success-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="PAID">✅ អនុម័ត</button>
-                       <button type="button" class="btn btn-danger-soft btn-xs order-confirm-btn" data-order-id="${oid}" data-status="REJECTED">❌ បដិសេធ</button>
-                     </div>`
+                actionBtns.length
+                  ? `<div class="btn-row order-action-row">${actionBtns.join("")}</div>`
                   : `<span class="muted">-</span>`
               }
             </td>
@@ -762,6 +843,123 @@
     if (state.lastOrdersHtml !== nextHtml) {
       state.lastOrdersHtml = nextHtml;
       tbody.innerHTML = nextHtml;
+    }
+  }
+
+  function closeReceiptModal() {
+    state.activeReceiptOrderId = "";
+    $("receipt-modal")?.classList.add("hidden");
+  }
+
+  async function openOrderReceiptModal(orderId) {
+    const cleanId = String(orderId || "").trim();
+    if (!cleanId) return;
+    const modal = $("receipt-modal");
+    const statusEl = $("receipt-modal-status");
+    const metaEl = $("receipt-modal-meta");
+    const imgWrap = $("receipt-modal-img-wrap");
+    const imgEl = $("receipt-modal-img");
+    const dlBtn = $("btn-receipt-download");
+    const approveBtn = $("btn-receipt-approve");
+    const rejectBtn = $("btn-receipt-reject");
+    if (!modal) return;
+
+    state.activeReceiptOrderId = cleanId;
+    modal.classList.remove("hidden");
+    if (statusEl) {
+      statusEl.textContent = "⏳ កំពុង Load រូបភាពវិក្កយបត្រពីមូលដ្ឋានទិន្នន័យ...";
+      statusEl.className = "muted";
+      statusEl.classList.remove("hidden");
+    }
+    metaEl?.classList.add("hidden");
+    imgWrap?.classList.add("hidden");
+    dlBtn?.classList.add("hidden");
+    approveBtn?.classList.add("hidden");
+    rejectBtn?.classList.add("hidden");
+    if (imgEl) imgEl.removeAttribute("src");
+
+    try {
+      const res = await apiRequest(`/api/admin/orders/receipt?orderId=${encodeURIComponent(cleanId)}`);
+      if (state.activeReceiptOrderId !== cleanId) return;
+
+      const st = res.paymentStatus || "PENDING_VERIFICATION";
+      const amountStr = res.payment
+        ? `$${Number(res.payment.amountUsd || 0).toFixed(2)} (${Number(res.payment.amountKhr || 0).toLocaleString()}៛)`
+        : "-";
+      const custPhone = res.customer?.phone || "-";
+      const acctName = res.receiptAccountName || res.customer?.payerAccountName || res.customer?.name || "-";
+      const submittedTime = res.receiptSubmittedAt ? new Date(res.receiptSubmittedAt).toLocaleString() : "-";
+
+      if (metaEl) {
+        metaEl.innerHTML = `
+          <div><span>លេខកូដ Order</span><strong class="mono-wrap">${escapeHtml(res.orderId)}</strong></div>
+          <div><span>ឈ្មោះ Account ផ្ទេរ</span><strong>${escapeHtml(acctName)}</strong></div>
+          <div><span>គណនី / ទូរស័ព្ទ</span><strong>${escapeHtml(res.customer?.name || "-")} (${escapeHtml(custPhone)})</strong></div>
+          <div><span>កញ្ចប់ / ទឹកប្រាក់</span><strong>${escapeHtml(res.payment?.planName || "-")} • ${escapeHtml(amountStr)}</strong></div>
+          <div><span>ម៉ោងផ្ញើវិក្កយបត្រ</span><strong>${escapeHtml(submittedTime)}</strong></div>
+          <div><span>ស្ថានភាព</span><strong>${escapeHtml(st)}</strong></div>
+        `;
+        metaEl.classList.remove("hidden");
+      }
+
+      if (imgEl && res.receiptImageDataUrl) {
+        imgEl.src = res.receiptImageDataUrl;
+        imgWrap?.classList.remove("hidden");
+        if (dlBtn) {
+          dlBtn.href = res.receiptImageDataUrl;
+          dlBtn.download = res.receiptFilename || `${res.orderId}-receipt.jpg`;
+          dlBtn.classList.remove("hidden");
+        }
+        if (statusEl) statusEl.classList.add("hidden");
+      } else if (statusEl) {
+        statusEl.textContent = "⚠️ មិនមានទិន្នន័យរូបភាពវិក្កយបត្រសម្រាប់ Order នេះទេ។";
+      }
+
+      if (st !== "PAID") {
+        if (approveBtn) {
+          approveBtn.dataset.orderId = res.orderId;
+          approveBtn.classList.remove("hidden");
+        }
+        if (rejectBtn) {
+          rejectBtn.dataset.orderId = res.orderId;
+          rejectBtn.classList.remove("hidden");
+        }
+      }
+    } catch (err) {
+      if (err.status === 401) {
+        closeReceiptModal();
+        return;
+      }
+      if (statusEl) {
+        statusEl.textContent = `❌ មិនអាច Load វិក្កយបត្របានទេ៖ ${err.message}`;
+        statusEl.className = "form-error";
+        statusEl.classList.remove("hidden");
+      }
+    }
+  }
+
+  async function confirmKhqrOrderStatus(orderId, status, triggerBtn = null) {
+    if (!orderId) return false;
+    const cleanStatus = status === "REJECTED" ? "REJECTED" : "PAID";
+    const ok = await askConfirm(
+      cleanStatus === "PAID" ? "អនុម័តការទូទាត់ KHQR?" : "បដិសេធការទូទាត់ KHQR?",
+      `តើអ្នកចង់កំណត់ស្ថានភាពសម្រាប់ ${orderId} ទៅជា ${cleanStatus} មែនទេ?`
+    );
+    if (!ok) return false;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      await apiRequest("/api/khqr/confirm", {
+        method: "POST",
+        body: { orderId, status: cleanStatus }
+      });
+      showToast(`✅ បានកំណត់ ${orderId} -> ${cleanStatus}`, "success");
+      await loadOverview({ silent: true });
+      return true;
+    } catch (err) {
+      if (err.status !== 401) showToast(`❌ បរាជ័យ៖ ${err.message}`, "error");
+      return false;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
     }
   }
 
@@ -1402,31 +1600,46 @@
     $("btn-jump-webhook-tab")?.addEventListener("click", () => {
       switchTab("webhook");
     });
+    $("btn-jump-orders-tab")?.addEventListener("click", () => {
+      switchTab("orders");
+      document.querySelector('[data-section="orders"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    $("btn-open-latest-receipt")?.addEventListener("click", () => {
+      switchTab("orders");
+      if (state.latestPendingReceiptOrderId) {
+        openOrderReceiptModal(state.latestPendingReceiptOrderId);
+      }
+    });
 
-    // Order approval / rejection
+    // Order approval / rejection / receipt viewer
     $("orders-tbody").addEventListener("click", async (e) => {
+      const viewBtn = e.target.closest(".order-view-receipt-btn");
+      if (viewBtn) {
+        openOrderReceiptModal(viewBtn.dataset.orderId);
+        return;
+      }
       const btn = e.target.closest(".order-confirm-btn");
       if (!btn) return;
       const orderId = btn.dataset.orderId;
       const status = btn.dataset.status === "REJECTED" ? "REJECTED" : "PAID";
-      const ok = await askConfirm(
-        status === "PAID" ? "អនុម័តការទូទាត់ KHQR?" : "បដិសេធការទូទាត់ KHQR?",
-        `តើអ្នកចង់កំណត់ស្ថានភាពសម្រាប់ ${orderId} ទៅជា ${status} មែនទេ?`
-      );
-      if (!ok) return;
-      btn.disabled = true;
-      try {
-        await apiRequest("/api/khqr/confirm", {
-          method: "POST",
-          body: { orderId, status }
-        });
-        showToast(`✅ បានកំណត់ ${orderId} -> ${status}`, "success");
-        await loadOverview({ silent: true });
-      } catch (err) {
-        if (err.status !== 401) showToast(`❌ បរាជ័យ៖ ${err.message}`, "error");
-      } finally {
-        btn.disabled = false;
-      }
+      await confirmKhqrOrderStatus(orderId, status, btn);
+    });
+
+    // Receipt Viewer modal bindings
+    $("btn-close-receipt-modal")?.addEventListener("click", closeReceiptModal);
+    $("btn-receipt-close")?.addEventListener("click", closeReceiptModal);
+    $("receipt-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("receipt-modal")) closeReceiptModal();
+    });
+    $("btn-receipt-approve")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const ok = await confirmKhqrOrderStatus(btn.dataset.orderId, "PAID", btn);
+      if (ok) closeReceiptModal();
+    });
+    $("btn-receipt-reject")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const ok = await confirmKhqrOrderStatus(btn.dataset.orderId, "REJECTED", btn);
+      if (ok) closeReceiptModal();
     });
 
     // System & KHQR Settings Form

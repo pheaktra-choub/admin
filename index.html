@@ -104,10 +104,25 @@
         <button type="button" class="tab-btn active" data-tab="all">📊 ទិដ្ឋភាពទូទៅ</button>
         <button type="button" class="tab-btn" data-tab="users">👥 អ្នកប្រើប្រាស់ &amp; Credit</button>
         <button type="button" class="tab-btn" data-tab="webhook">🤖 Telegram Webhook</button>
-        <button type="button" class="tab-btn" data-tab="orders">🧾 ការបញ្ជាទិញ KHQR</button>
+        <button type="button" class="tab-btn" data-tab="orders">
+          🧾 ការបញ្ជាទិញ KHQR
+          <span id="tab-orders-receipt-badge" class="tab-count-badge hidden">0</span>
+        </button>
         <button type="button" class="tab-btn" data-tab="settings">⚙️ ការកំណត់ប្រព័ន្ធ</button>
         <span id="last-updated-text" class="last-updated">ធ្វើបច្ចុប្បន្នភាព៖ -</span>
       </nav>
+
+      <!-- Incoming Receipt Live Alert Banner -->
+      <div id="receipt-alert-banner" class="receipt-alert-banner hidden" role="status" aria-live="polite">
+        <div class="receipt-alert-copy">
+          <strong id="receipt-alert-title">📥 មានវិក្កយបត្របង់ប្រាក់ KHQR ថ្មីចូល!</strong>
+          <p id="receipt-alert-desc" class="muted"></p>
+        </div>
+        <div class="receipt-alert-actions">
+          <button type="button" id="btn-open-latest-receipt" class="btn btn-gold btn-sm">🖼️ Load វិក្កយបត្រថ្មីៗ</button>
+          <button type="button" id="btn-jump-orders-tab" class="btn btn-outline btn-sm">🧾 មើលបញ្ជី Order</button>
+        </div>
+      </div>
 
       <!-- KPI Stat Cards (Live Free & Online Counter) -->
       <section class="stats-grid" aria-label="ស្ថិតិផ្ទាល់">
@@ -628,7 +643,7 @@ export default {
                 <th>លេខកូដ Order</th>
                 <th>អតិថិជន</th>
                 <th>គម្រោង / ទឹកប្រាក់</th>
-                <th>ស្ថានភាពទូទាត់</th>
+                <th>ស្ថានភាព &amp; វិក្កយបត្រ</th>
                 <th>សកម្មភាព</th>
               </tr>
             </thead>
@@ -694,6 +709,27 @@ export default {
       </section>
     </div>
   </main>
+
+  <!-- Receipt Viewer Modal -->
+  <div id="receipt-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title">
+    <div class="modal-card receipt-modal-card">
+      <div class="receipt-modal-head">
+        <h3 id="receipt-modal-title">🧾 វិក្កយបត្របង់ប្រាក់ KHQR</h3>
+        <button type="button" id="btn-close-receipt-modal" class="btn btn-ghost btn-xs" aria-label="បិទ">✕</button>
+      </div>
+      <div id="receipt-modal-status" class="muted">⏳ កំពុង Load រូបភាពវិក្កយបត្រ...</div>
+      <div id="receipt-modal-meta" class="receipt-meta-grid hidden"></div>
+      <div id="receipt-modal-img-wrap" class="receipt-img-wrap hidden">
+        <img id="receipt-modal-img" alt="រូបភាពវិក្កយបត្របង់ប្រាក់ KHQR" />
+      </div>
+      <div class="modal-actions receipt-modal-actions">
+        <a id="btn-receipt-download" class="btn btn-outline btn-sm hidden" href="#" download="payment-receipt.jpg">⬇️ ទាញយកវិក្កយបត្រ</a>
+        <button type="button" id="btn-receipt-approve" class="btn btn-success-soft btn-sm hidden">✅ អនុម័ត (PAID)</button>
+        <button type="button" id="btn-receipt-reject" class="btn btn-danger-soft btn-sm hidden">❌ បដិសេធ</button>
+        <button type="button" id="btn-receipt-close" class="btn btn-ghost btn-sm">បិទ</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Custom Confirm Modal -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
