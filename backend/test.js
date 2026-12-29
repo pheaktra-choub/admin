@@ -238,6 +238,42 @@ async function runTests() {
       assert.strictEqual(loadedReceipt.orderId, "LBW-RECEIPT-ADMIN-1");
       assert.strictEqual(loadedReceipt.receiptAccountName, "Sokha ABA");
       assert.strictEqual(loadedReceipt.receiptImageDataUrl, sampleReceiptDataUrl);
+
+      // 4c. Incoming Order Alert Quick-Credit UI & API flow (overview stats + grant + confirm PAID)
+      assert.strictEqual(ovWithReceipt.stats.pendingOrderCount >= 1, true);
+
+      const adminHtml = await fetch(`${baseUrl}/`).then((r) => r.text());
+      assert.ok(adminHtml.includes('id="receipt-alert-copy-trigger"'));
+      assert.ok(adminHtml.includes('id="btn-alert-add-credit"'));
+      assert.ok(adminHtml.includes('id="order-credit-modal"'));
+      assert.ok(adminHtml.includes('id="receipt-modal-credit-box"'));
+
+      const adminJsText = await fetch(`${baseUrl}/admin.js`).then((r) => r.text());
+      assert.ok(adminJsText.includes("openOrderCreditModal"));
+      assert.ok(adminJsText.includes("executeQuickCreditForOrder"));
+      assert.ok(adminJsText.includes("knownOrderIds"));
+      assert.ok(adminJsText.includes("order-clickable-row"));
+
+      const grantFromOrder = await fetch(`${baseUrl}/api/credits/grant`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ phone: "0972002227", delta: 3, note: "Order LBW-RECEIPT-ADMIN-1" })
+      }).then((r) => r.json());
+      assert.strictEqual(grantFromOrder.ok, true);
+      assert.strictEqual(grantFromOrder.phone, "0972002227");
+
+      const confirmFromOrder = await fetch(`${baseUrl}/api/khqr/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ orderId: "LBW-RECEIPT-ADMIN-1", status: "PAID" })
+      }).then((r) => r.json());
+      assert.strictEqual(confirmFromOrder.ok, true);
+      assert.strictEqual(confirmFromOrder.paymentStatus, "PAID");
+
+      const ovAfterCredit = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(ovAfterCredit.stats.pendingReceiptCount, 0);
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check

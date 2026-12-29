@@ -38,9 +38,13 @@
     settings: null,
     drafts: new Map(), // phone -> { amount, note }
     confirmResolver: null,
+    knownOrderIds: null,
     knownReceiptOrderIds: null,
+    latestAlertOrderId: "",
+    dismissedAlertOrderId: "",
     latestPendingReceiptOrderId: "",
-    activeReceiptOrderId: ""
+    activeReceiptOrderId: "",
+    activeCreditOrderId: ""
   };
 
   const $ = (id) => document.getElementById(id);
@@ -54,16 +58,176 @@
       .replace(/'/g, "&#39;");
   }
 
-  function showToast(message, type = "info") {
+  function showToast(message, type = "info", opts = {}) {
     const box = $("toast-container");
     if (!box) return;
     const item = document.createElement("div");
-    item.className = `toast ${type === "success" ? "is-success" : type === "error" ? "is-error" : ""}`;
+    const hasClick = typeof opts.onClick === "function";
+    item.className = `toast ${type === "success" ? "is-success" : type === "error" ? "is-error" : ""}${hasClick ? " toast-clickable" : ""}`;
     item.textContent = message;
+    if (hasClick) {
+      item.setAttribute("role", "button");
+      item.setAttribute("tabindex", "0");
+      item.addEventListener("click", () => {
+        item.remove();
+        opts.onClick();
+      });
+      item.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          item.remove();
+          opts.onClick();
+        }
+      });
+    }
     box.appendChild(item);
     setTimeout(() => {
       item.remove();
-    }, 4200);
+    }, hasClick ? 8500 : 4200);
+  }
+
+  function normalizePhoneKey(raw) {
+    const str = String(raw || "").trim();
+    if (!str || str === "-") return "";
+    return str.replace(/\s+/g, "");
+  }
+
+  function findUserByPhoneOrAccount(phoneOrId) {
+    const key = normalizePhoneKey(phoneOrId);
+    if (!key) return null;
+    const digitsOnly = key.replace(/\D+/g, "");
+    const list = state.allUsersCache || [];
+    return (
+      list.find((u) => {
+        const up = normalizePhoneKey(u?.phone);
+        const uk = normalizePhoneKey(u?.accountKey);
+        if (up === key || uk === key) return true;
+        if (digitsOnly.length >= 6) {
+          const ud = (up || uk).replace(/\D+/g, "");
+          if (ud && ud === digitsOnly) return true;
+        }
+        return false;
+      }) || null
+    );
+  }
+
+  function getSuggestedCreditsForOrder(ord) {
+    const planId = String(ord?.payment?.planId || "").trim().toLowerCase();
+    const match = planId.match(/credit-(\d+)/);
+    if (match && Number(match[1]) > 0) return Number(match[1]);
+    return Math.max(1, Number(state.settings?.defaultCreditCost || 1) || 1);
+  }
+
+  function resolveOrderContext(ord) {
+    const orderId = String(ord?.orderId || "").trim();
+    const rawPhone = normalizePhoneKey(ord?.customer?.phone || ord?.userId || "");
+    let phone = rawPhone;
+    let account = findUserByPhoneOrAccount(phone);
+
+    if (!phone) {
+      const targetName = String(ord?.receiptAccountName || ord?.customer?.payerAccountName || ord?.customer?.name || "")
+        .trim()
+        .toLowerCase();
+      const targetTg = String(ord?.customer?.telegramUsername || ord?.customer?.telegram || "")
+        .trim()
+        .replace(/^@+/, "")
+        .toLowerCase();
+      const list = state.allUsersCache || [];
+      if (targetName && targetName !== "-") {
+        const matchedByName = list.filter(
+          (u) => !u.isGuestSession && u.phone && String(u.name || "").trim().toLowerCase() === targetName
+        );
+        if (matchedByName.length === 1) {
+          account = matchedByName[0];
+          phone = normalizePhoneKey(account.phone || account.accountKey);
+        }
+      }
+      if (!phone && targetTg) {
+        const matchedByTg = list.filter((u) => {
+          const utg = String(u.telegramUsername || u.telegram || "")
+            .trim()
+            .replace(/^@+/, "")
+            .toLowerCase();
+          return !u.isGuestSession && u.phone && utg === targetTg;
+        });
+        if (matchedByTg.length === 1) {
+          account = matchedByTg[0];
+          phone = normalizePhoneKey(account.phone || account.accountKey);
+        }
+      }
+    }
+
+    const custName =
+      String(ord?.customer?.name || ord?.receiptAccountName || account?.name || "").trim() || "-";
+    const payerAcct = String(ord?.receiptAccountName || ord?.customer?.payerAccountName || "").trim();
+    const cardRecipient = String(ord?.cardData?.recipient || ord?.cardData?.recipientName || "").trim();
+    const cardOccasion = String(ord?.cardData?.occasionTitle || "").trim();
+    const cardSummary = [cardOccasion, cardRecipient ? `ជូន ${cardRecipient}` : ""].filter(Boolean).join(" • ");
+    const planSummary = ord?.payment
+      ? `${ord.payment.planName || ord.gateMode || "KHQR"} • $${Number(ord.payment.amountUsd || 0).toFixed(2)}`
+      : ord?.gateMode || "-";
+    const st = ord?.paymentStatus || "PENDING_VERIFICATION";
+
+    return {
+      orderId,
+      phone,
+      account,
+      currentCredits: account ? Math.max(0, Number(account.credits) || 0) : null,
+      suggestedCredits: getSuggestedCreditsForOrder(ord),
+      name: custName,
+      payerAccountName: payerAcct,
+      telegram: ord?.customer?.telegram || account?.telegramUsername || account?.telegram || "",
+      hasReceipt: Boolean(ord?.hasReceiptSlip || ord?.receiptImageDataUrl || ord?.receiptSubmitted),
+      canMarkPaid: st !== "PAID",
+      paymentStatus: st,
+      cardSummary,
+      planSummary
+    };
+  }
+
+  function updateCreditBalancePill(pillEl, phoneOrId) {
+    if (!pillEl) return;
+    const acc = findUserByPhoneOrAccount(phoneOrId);
+    if (acc) {
+      const label = acc.name ? `${acc.name} • ` : "";
+      pillEl.textContent = `💎 Credit បច្ចុប្បន្ន (${label}${acc.phone || acc.accountKey})៖ ${Number(acc.credits || 0)}`;
+    } else if (normalizePhoneKey(phoneOrId)) {
+      pillEl.textContent = `💎 គណនីថ្មី (${normalizePhoneKey(phoneOrId)})៖ 0 Credit`;
+    } else {
+      pillEl.textContent = `⚠️ សូមបញ្ចូល ឬជ្រើសរើសលេខទូរស័ព្ទអតិថិជន`;
+    }
+  }
+
+  function renderQuickUserPickerChips(containerEl, phoneInputEl, pillEl, currentPhone) {
+    if (!containerEl) return;
+    const users = (state.allUsersCache || [])
+      .filter((u) => !u.isGuestSession && normalizePhoneKey(u.phone))
+      .slice(0, 6);
+    if (!users.length || normalizePhoneKey(currentPhone)) {
+      containerEl.innerHTML = "";
+      containerEl.classList.add("hidden");
+      return;
+    }
+    containerEl.innerHTML =
+      `<span class="quick-user-chip-label">ជ្រើសរើសរហ័ស៖</span>` +
+      users
+        .map((u) => {
+          const ph = escapeHtml(u.phone);
+          const nm = escapeHtml(u.name || u.phone);
+          const cr = Number(u.credits || 0);
+          return `<button type="button" class="quick-user-chip" data-pick-phone="${ph}">${nm} (${ph} • ${cr} Cr)</button>`;
+        })
+        .join("");
+    containerEl.classList.remove("hidden");
+    containerEl.querySelectorAll("[data-pick-phone]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (phoneInputEl) {
+          phoneInputEl.value = btn.dataset.pickPhone || "";
+          phoneInputEl.focus();
+        }
+        updateCreditBalancePill(pillEl, btn.dataset.pickPhone || "");
+      });
+    });
   }
 
   function formatRelativeTime(iso) {
@@ -361,11 +525,19 @@
       state.webhookLogs = Array.isArray(data.webhookLogs) ? data.webhookLogs : [];
       state.settings = data.settings || {};
 
+      const currentOrderIds = new Set(state.recentOrders.filter(Boolean).map((o) => String(o.orderId)));
       const currentReceiptIds = new Set(
         state.recentOrders.filter((o) => o && o.hasReceiptSlip).map((o) => String(o.orderId))
       );
-      if (state.knownReceiptOrderIds !== null) {
-        const newlyArrived = state.recentOrders.filter(
+      if (state.knownOrderIds !== null && state.knownReceiptOrderIds !== null) {
+        const newlyArrivedOrders = state.recentOrders.filter(
+          (o) =>
+            o &&
+            o.paymentStatus !== "PAID" &&
+            o.paymentStatus !== "REJECTED" &&
+            !state.knownOrderIds.has(String(o.orderId))
+        );
+        const newlyArrivedReceipts = state.recentOrders.filter(
           (o) =>
             o &&
             o.hasReceiptSlip &&
@@ -373,12 +545,23 @@
             o.paymentStatus !== "REJECTED" &&
             !state.knownReceiptOrderIds.has(String(o.orderId))
         );
-        if (newlyArrived.length > 0) {
-          const newest = newlyArrived[0];
-          const who = newest.receiptAccountName || newest.customer?.name || newest.orderId;
-          showToast(`📥 មានអតិថិជនផ្ញើវិក្កយបត្រថ្មីចូល៖ ${who} (${newest.orderId})!`, "success");
+        const freshAlertOrder = newlyArrivedReceipts[0] || newlyArrivedOrders[0] || null;
+        if (freshAlertOrder) {
+          const freshId = String(freshAlertOrder.orderId);
+          state.latestAlertOrderId = freshId;
+          state.dismissedAlertOrderId = "";
+          const ctx = resolveOrderContext(freshAlertOrder);
+          const who = ctx.payerAccountName || (ctx.name !== "-" ? ctx.name : freshId);
+          const phonePart = ctx.phone ? ` (${ctx.phone})` : "";
+          const toastMsg = freshAlertOrder.hasReceiptSlip
+            ? `📥 វិក្កយបត្រថ្មី៖ ${who}${phonePart} — ចុចទីនេះដើម្បីផ្ដល់ Credit`
+            : `🃏 មានគេផ្ញើកាត/ការបញ្ជាទិញថ្មី៖ ${who}${phonePart} — ចុចទីនេះដើម្បីផ្ដល់ Credit`;
+          showToast(toastMsg, "success", {
+            onClick: () => openOrderCreditModal(freshId)
+          });
         }
       }
+      state.knownOrderIds = currentOrderIds;
       state.knownReceiptOrderIds = currentReceiptIds;
 
       if (state.filter !== "all" || state.query.trim()) {
@@ -741,32 +924,82 @@
         o.paymentStatus !== "PAID" &&
         o.paymentStatus !== "REJECTED"
     );
-    const pendingCount = Number(
-      state.stats?.pendingReceiptCount !== undefined ? state.stats.pendingReceiptCount : pendingReceipts.length
+    const pendingPaymentOrders = orders.filter(
+      (o) =>
+        o &&
+        o.paymentStatus !== "PAID" &&
+        o.paymentStatus !== "REJECTED" &&
+        (o.gateMode === "payment" || o.hasReceiptSlip)
     );
-    const latest = pendingReceipts[0] || orders.find((o) => o && o.hasReceiptSlip) || null;
-    state.latestPendingReceiptOrderId = latest ? String(latest.orderId) : "";
+    const latestSessionOrder = state.latestAlertOrderId
+      ? orders.find(
+          (o) =>
+            o &&
+            String(o.orderId) === state.latestAlertOrderId &&
+            o.paymentStatus !== "PAID" &&
+            o.paymentStatus !== "REJECTED"
+        ) || null
+      : null;
+
+    const latestPendingWithPhone =
+      pendingPaymentOrders.find((o) => Boolean(resolveOrderContext(o).phone)) ||
+      pendingPaymentOrders[0] ||
+      null;
+
+    const alertCandidate = pendingReceipts[0] || latestSessionOrder || latestPendingWithPhone || null;
+    const latestReceipt = pendingReceipts[0] || orders.find((o) => o && o.hasReceiptSlip) || null;
+    state.latestPendingReceiptOrderId = latestReceipt ? String(latestReceipt.orderId) : "";
+    state.latestAlertOrderId = alertCandidate ? String(alertCandidate.orderId) : "";
+
+    const badgeCount = Number(
+      state.stats?.pendingReceiptCount > 0
+        ? state.stats.pendingReceiptCount
+        : Math.max(pendingReceipts.length, pendingPaymentOrders.length, latestSessionOrder ? 1 : 0)
+    );
 
     const tabBadge = $("tab-orders-receipt-badge");
     if (tabBadge) {
-      tabBadge.textContent = String(pendingCount);
-      tabBadge.classList.toggle("hidden", pendingCount <= 0);
+      tabBadge.textContent = String(badgeCount);
+      tabBadge.classList.toggle("hidden", badgeCount <= 0);
     }
 
     const banner = $("receipt-alert-banner");
     const titleEl = $("receipt-alert-title");
     const descEl = $("receipt-alert-desc");
+    const viewReceiptBtn = $("btn-open-latest-receipt");
+    const isDismissed =
+      Boolean(alertCandidate) && state.dismissedAlertOrderId === String(alertCandidate.orderId);
+    const showBanner = Boolean(alertCandidate && !isDismissed);
+
     if (banner) {
-      banner.classList.toggle("hidden", pendingCount <= 0);
+      banner.classList.toggle("hidden", !showBanner);
     }
-    if (pendingCount > 0 && latest) {
+    if (showBanner && alertCandidate) {
+      const ctx = resolveOrderContext(alertCandidate);
+      const who = ctx.payerAccountName || (ctx.name !== "-" ? ctx.name : alertCandidate.orderId);
+      const phonePart = ctx.phone ? ` • 📞 ${ctx.phone}` : "";
+      const creditPart = ctx.currentCredits !== null ? ` • 💎 ${ctx.currentCredits} Credit` : "";
+      const timePart =
+        alertCandidate.receiptSubmittedAt || alertCandidate.updatedAt || alertCandidate.createdAt
+          ? formatRelativeTime(
+              alertCandidate.receiptSubmittedAt || alertCandidate.updatedAt || alertCandidate.createdAt
+            )
+          : "ថ្មីៗនេះ";
+
       if (titleEl) {
-        titleEl.textContent = `📥 មានវិក្កយបត្របង់ប្រាក់ថ្មីចំនួន ${pendingCount} ចូលមក!`;
+        if (pendingReceipts.length > 0) {
+          titleEl.textContent = `📥 មានវិក្កយបត្រ KHQR ថ្មីចំនួន ${pendingReceipts.length} — ចុចដើម្បីផ្ដល់ Credit ភ្លាម!`;
+        } else if (latestSessionOrder) {
+          titleEl.textContent = `🃏 មានគេផ្ញើកាត / ការបញ្ជាទិញថ្មីចូល! — ចុចដើម្បីផ្ដល់ Credit ភ្លាម!`;
+        } else {
+          titleEl.textContent = `🔔 មានការបញ្ជាទិញរង់ចាំផ្ទៀងផ្ទាត់ (${pendingPaymentOrders.length}) — ចុចដើម្បីផ្ដល់ Credit!`;
+        }
       }
       if (descEl) {
-        const acct = latest.receiptAccountName || latest.customer?.name || "-";
-        const timePart = latest.receiptSubmittedAt ? formatRelativeTime(latest.receiptSubmittedAt) : "ថ្មីៗនេះ";
-        descEl.textContent = `ចុងក្រោយ៖ ${acct} • ${latest.orderId} (${timePart}) — ចុចដើម្បី Load មើលរូបភាពវិក្កយបត្រ`;
+        descEl.textContent = `${who}${phonePart}${creditPart} • ${alertCandidate.orderId} (${timePart}) — ចុចលើផ្ទាំងនេះ ឬ «⚡ ផ្ដល់ Credit ភ្លាម»`;
+      }
+      if (viewReceiptBtn) {
+        viewReceiptBtn.classList.toggle("hidden", !ctx.hasReceipt);
       }
     }
   }
@@ -785,7 +1018,8 @@
     }
     const nextHtml = orders
       .map((ord) => {
-        const st = ord.paymentStatus || "PENDING_VERIFICATION";
+        const ctx = resolveOrderContext(ord);
+        const st = ctx.paymentStatus;
         const badgeCls =
           st === "PAID"
             ? "badge-paid"
@@ -797,18 +1031,27 @@
         const amountStr = ord.payment
           ? `$${Number(ord.payment.amountUsd || 0).toFixed(2)} (${Number(ord.payment.amountKhr || 0).toLocaleString()}៛)`
           : "-";
-        const custName = ord.customer?.name || "-";
-        const custPhone = ord.customer?.phone || "-";
+        const custName = ctx.name;
+        const custPhone = ctx.phone || "-";
         const oid = escapeHtml(ord.orderId);
         const canConfirm = ord.gateMode === "payment" && st !== "PAID";
-        const hasReceipt = Boolean(ord.hasReceiptSlip);
-        const receiptAcct = ord.receiptAccountName || ord.customer?.payerAccountName || "";
+        const hasReceipt = ctx.hasReceipt;
+        const receiptAcct = ctx.payerAccountName;
+        const creditChipHtml =
+          ctx.currentCredits !== null
+            ? `<div class="view-chip"><span class="credit-balance-pill">💎 ${ctx.currentCredits} Credit</span></div>`
+            : "";
+        const cardChipHtml = ctx.cardSummary
+          ? `<div class="view-chip">🃏 ${escapeHtml(ctx.cardSummary)}</div>`
+          : "";
         const receiptMetaHtml = hasReceipt
           ? `<div class="view-chip"><span class="badge badge-receipt">📥 មានវិក្កយបត្រចូល</span></div>
              <div class="view-chip">🧾 ${escapeHtml(receiptAcct || custName)}${ord.receiptSubmittedAt ? ` • ${escapeHtml(formatRelativeTime(ord.receiptSubmittedAt))}` : ""}</div>`
           : "";
 
-        const actionBtns = [];
+        const actionBtns = [
+          `<button type="button" class="btn btn-gold btn-xs order-credit-btn" data-order-id="${oid}">⚡ ផ្ដល់ Credit</button>`
+        ];
         if (hasReceipt) {
           actionBtns.push(
             `<button type="button" class="btn btn-outline btn-xs order-view-receipt-btn" data-order-id="${oid}">🖼️ Load វិក្កយបត្រ</button>`
@@ -824,17 +1067,13 @@
         }
 
         return `
-          <tr class="${hasReceipt && canConfirm ? "order-row-has-receipt" : ""}">
+          <tr class="order-clickable-row${hasReceipt && canConfirm ? " order-row-has-receipt" : ""}" data-order-id="${oid}" title="ចុចដើម្បីផ្ដល់ Credit ជូនអតិថិជននេះ">
             <td class="td-stack mono-wrap" data-label="លេខកូដ Order">${oid}<div class="view-chip">${escapeHtml(formatRelativeTime(ord.updatedAt || ord.createdAt))}</div></td>
-            <td data-label="អតិថិជន"><strong>${escapeHtml(custName)}</strong><div class="view-chip">📞 ${escapeHtml(custPhone)}</div></td>
+            <td data-label="អតិថិជន"><strong>${escapeHtml(custName)}</strong><div class="view-chip">📞 ${escapeHtml(custPhone)}</div>${creditChipHtml}${cardChipHtml}</td>
             <td data-label="គម្រោង / ទឹកប្រាក់">${escapeHtml(ord.payment?.planName || ord.gateMode || "-")}<div class="view-chip">${escapeHtml(amountStr)}</div></td>
             <td class="td-stack" data-label="ស្ថានភាព &amp; វិក្កយបត្រ"><span class="badge ${badgeCls}">${escapeHtml(st)}</span>${receiptMetaHtml}</td>
             <td class="td-stack" data-label="សកម្មភាព">
-              ${
-                actionBtns.length
-                  ? `<div class="btn-row order-action-row">${actionBtns.join("")}</div>`
-                  : `<span class="muted">-</span>`
-              }
+              <div class="btn-row order-action-row">${actionBtns.join("")}</div>
             </td>
           </tr>
         `;
@@ -844,6 +1083,86 @@
       state.lastOrdersHtml = nextHtml;
       tbody.innerHTML = nextHtml;
     }
+  }
+
+  function closeOrderCreditModal() {
+    state.activeCreditOrderId = "";
+    $("order-credit-modal")?.classList.add("hidden");
+  }
+
+  function openOrderCreditModal(orderId) {
+    const cleanId = String(orderId || "").trim();
+    const ord =
+      (state.recentOrders || []).find((o) => o && String(o.orderId) === cleanId) ||
+      (cleanId ? { orderId: cleanId } : null);
+    if (!ord) return;
+
+    const modal = $("order-credit-modal");
+    if (!modal) return;
+    const ctx = resolveOrderContext(ord);
+    state.activeCreditOrderId = cleanId;
+
+    const summaryEl = $("order-credit-summary");
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div><span>លេខកូដ Order</span><strong class="mono-wrap">${escapeHtml(ord.orderId)}</strong></div>
+        <div><span>អតិថិជន / ទូរស័ព្ទ</span><strong>${escapeHtml(ctx.name)} (${escapeHtml(ctx.phone || "មិនទាន់មានលេខ")})</strong></div>
+        <div><span>គម្រោង / ទឹកប្រាក់</span><strong>${escapeHtml(ctx.planSummary)}</strong></div>
+        <div><span>ស្ថានភាព / កាត</span><strong>${escapeHtml(ctx.paymentStatus)}${ctx.cardSummary ? ` • ${escapeHtml(ctx.cardSummary)}` : ""}</strong></div>
+      `;
+    }
+
+    const receiptBar = $("order-credit-receipt-bar");
+    const viewRcBtn = $("btn-order-credit-view-receipt");
+    if (receiptBar) receiptBar.classList.toggle("hidden", !ctx.hasReceipt);
+    if (viewRcBtn) viewRcBtn.dataset.orderId = ord.orderId;
+
+    const phoneInput = $("order-credit-phone");
+    const modeSelect = $("order-credit-mode");
+    const amountInput = $("order-credit-amount");
+    const noteInput = $("order-credit-note");
+    const alsoPaidCheck = $("order-credit-also-paid");
+    const pillEl = $("order-credit-balance-pill");
+
+    if (phoneInput) phoneInput.value = ctx.phone;
+    if (modeSelect) modeSelect.value = "delta";
+    if (amountInput) amountInput.value = String(ctx.suggestedCredits || 1);
+    if (noteInput) noteInput.value = `ផ្ដល់ Credit ពី Order ${ord.orderId}`;
+    if (alsoPaidCheck) {
+      alsoPaidCheck.checked = Boolean(ord.gateMode === "payment" && ctx.canMarkPaid);
+      alsoPaidCheck.disabled = !ctx.canMarkPaid;
+    }
+
+    updateCreditBalancePill(pillEl, ctx.phone);
+    renderQuickUserPickerChips($("order-credit-user-chips"), phoneInput, pillEl, ctx.phone);
+
+    modal.classList.remove("hidden");
+    setTimeout(() => {
+      if (phoneInput && !ctx.phone) phoneInput.focus();
+      else amountInput?.focus();
+    }, 30);
+  }
+
+  function hydrateReceiptInlineCreditBox(combinedOrd) {
+    const box = $("receipt-modal-credit-box");
+    if (!box) return;
+    const ctx = resolveOrderContext(combinedOrd);
+    const phoneInput = $("receipt-credit-phone");
+    const amountInput = $("receipt-credit-amount");
+    const noteInput = $("receipt-credit-note");
+    const alsoPaidCheck = $("receipt-credit-also-paid");
+    const pillEl = $("receipt-credit-balance-pill");
+
+    if (phoneInput) phoneInput.value = ctx.phone;
+    if (amountInput) amountInput.value = String(ctx.suggestedCredits || 1);
+    if (noteInput) noteInput.value = `ផ្ដល់ Credit ពីវិក្កយបត្រ ${ctx.orderId}`;
+    if (alsoPaidCheck) {
+      alsoPaidCheck.checked = ctx.canMarkPaid;
+      alsoPaidCheck.disabled = !ctx.canMarkPaid;
+    }
+    updateCreditBalancePill(pillEl, ctx.phone);
+    renderQuickUserPickerChips($("receipt-credit-user-chips"), phoneInput, pillEl, ctx.phone);
+    box.classList.remove("hidden");
   }
 
   function closeReceiptModal() {
@@ -859,6 +1178,7 @@
     const metaEl = $("receipt-modal-meta");
     const imgWrap = $("receipt-modal-img-wrap");
     const imgEl = $("receipt-modal-img");
+    const creditBox = $("receipt-modal-credit-box");
     const dlBtn = $("btn-receipt-download");
     const approveBtn = $("btn-receipt-approve");
     const rejectBtn = $("btn-receipt-reject");
@@ -873,6 +1193,7 @@
     }
     metaEl?.classList.add("hidden");
     imgWrap?.classList.add("hidden");
+    creditBox?.classList.add("hidden");
     dlBtn?.classList.add("hidden");
     approveBtn?.classList.add("hidden");
     rejectBtn?.classList.add("hidden");
@@ -882,11 +1203,15 @@
       const res = await apiRequest(`/api/admin/orders/receipt?orderId=${encodeURIComponent(cleanId)}`);
       if (state.activeReceiptOrderId !== cleanId) return;
 
+      const cachedOrd = (state.recentOrders || []).find((o) => o && String(o.orderId) === cleanId) || {};
+      const combinedOrd = { ...cachedOrd, ...res };
+      const ctx = resolveOrderContext(combinedOrd);
+
       const st = res.paymentStatus || "PENDING_VERIFICATION";
       const amountStr = res.payment
         ? `$${Number(res.payment.amountUsd || 0).toFixed(2)} (${Number(res.payment.amountKhr || 0).toLocaleString()}៛)`
         : "-";
-      const custPhone = res.customer?.phone || "-";
+      const custPhone = ctx.phone || "-";
       const acctName = res.receiptAccountName || res.customer?.payerAccountName || res.customer?.name || "-";
       const submittedTime = res.receiptSubmittedAt ? new Date(res.receiptSubmittedAt).toLocaleString() : "-";
 
@@ -915,6 +1240,8 @@
         statusEl.textContent = "⚠️ មិនមានទិន្នន័យរូបភាពវិក្កយបត្រសម្រាប់ Order នេះទេ។";
       }
 
+      hydrateReceiptInlineCreditBox(combinedOrd);
+
       if (st !== "PAID") {
         if (approveBtn) {
           approveBtn.dataset.orderId = res.orderId;
@@ -938,22 +1265,28 @@
     }
   }
 
-  async function confirmKhqrOrderStatus(orderId, status, triggerBtn = null) {
+  async function confirmKhqrOrderStatus(orderId, status, triggerBtn = null, opts = {}) {
     if (!orderId) return false;
     const cleanStatus = status === "REJECTED" ? "REJECTED" : "PAID";
-    const ok = await askConfirm(
-      cleanStatus === "PAID" ? "អនុម័តការទូទាត់ KHQR?" : "បដិសេធការទូទាត់ KHQR?",
-      `តើអ្នកចង់កំណត់ស្ថានភាពសម្រាប់ ${orderId} ទៅជា ${cleanStatus} មែនទេ?`
-    );
-    if (!ok) return false;
+    if (!opts.skipConfirm) {
+      const ok = await askConfirm(
+        cleanStatus === "PAID" ? "អនុម័តការទូទាត់ KHQR?" : "បដិសេធការទូទាត់ KHQR?",
+        `តើអ្នកចង់កំណត់ស្ថានភាពសម្រាប់ ${orderId} ទៅជា ${cleanStatus} មែនទេ?`
+      );
+      if (!ok) return false;
+    }
     if (triggerBtn) triggerBtn.disabled = true;
     try {
       await apiRequest("/api/khqr/confirm", {
         method: "POST",
         body: { orderId, status: cleanStatus }
       });
-      showToast(`✅ បានកំណត់ ${orderId} -> ${cleanStatus}`, "success");
-      await loadOverview({ silent: true });
+      if (!opts.silentToast) {
+        showToast(`✅ បានកំណត់ ${orderId} -> ${cleanStatus}`, "success");
+      }
+      if (!opts.skipReload) {
+        await loadOverview({ silent: true });
+      }
       return true;
     } catch (err) {
       if (err.status !== 401) showToast(`❌ បរាជ័យ៖ ${err.message}`, "error");
@@ -1010,11 +1343,11 @@
   }
 
   // ==================== ACTIONS ====================
-  async function grantCredits({ phone, delta, absoluteCredits, note, triggerBtn = null }) {
+  async function grantCredits({ phone, delta, absoluteCredits, note, triggerBtn = null, skipReload = false }) {
     const cleanPhone = String(phone || "").trim();
     if (!cleanPhone) {
       showToast("សូមបញ្ចូលលេខទូរស័ព្ទ ឬ ID គណនីជាមុនសិន។", "error");
-      return;
+      return null;
     }
     const payload = { phone: cleanPhone, note: String(note || "").trim() };
     if (absoluteCredits !== undefined) {
@@ -1028,12 +1361,72 @@
       const res = await apiRequest("/api/credits/grant", { method: "POST", body: payload });
       state.drafts.delete(cleanPhone);
       showToast(`✅ បានធ្វើបច្ចុប្បន្នភាព Credit ជូន ${res.phone} -> ${res.credits} Credit`, "success");
-      await loadOverview({ silent: true });
+      if (!skipReload) {
+        await loadOverview({ silent: true });
+      }
+      return res;
     } catch (err) {
       if (err.status !== 401) showToast(`❌ ផ្ដល់ Credit បរាជ័យ៖ ${err.message}`, "error");
+      return null;
     } finally {
       if (triggerBtn) triggerBtn.disabled = false;
     }
+  }
+
+  async function executeQuickCreditForOrder({
+    orderId,
+    phone,
+    mode = "delta",
+    amount,
+    note = "",
+    alsoMarkPaid = false,
+    triggerBtn = null,
+    sourceModal = "order"
+  }) {
+    const cleanPhone = normalizePhoneKey(phone);
+    if (!cleanPhone) {
+      showToast("⚠️ សូមបញ្ចូល ឬជ្រើសរើសលេខទូរស័ព្ទអតិថិជនជាមុនសិន!", "error");
+      return false;
+    }
+    const numericAmt = Number(amount);
+    if (!Number.isFinite(numericAmt) || (mode === "delta" && numericAmt === 0)) {
+      showToast("ចំនួន Credit មិនត្រឹមត្រូវទេ។", "error");
+      return false;
+    }
+    const res = await grantCredits({
+      phone: cleanPhone,
+      delta: mode === "delta" ? numericAmt : undefined,
+      absoluteCredits: mode === "absolute" ? numericAmt : undefined,
+      note: note || `ផ្ដល់ Credit ពី Order ${orderId}`,
+      triggerBtn,
+      skipReload: true
+    });
+    if (!res) return false;
+
+    const targetOrd = (state.recentOrders || []).find((o) => o && String(o.orderId) === String(orderId));
+    if (alsoMarkPaid && orderId && (!targetOrd || targetOrd.paymentStatus !== "PAID")) {
+      await confirmKhqrOrderStatus(orderId, "PAID", null, {
+        skipConfirm: true,
+        skipReload: true,
+        silentToast: true
+      });
+    }
+
+    if (state.latestAlertOrderId === String(orderId)) {
+      state.dismissedAlertOrderId = String(orderId);
+    }
+    await loadOverview({ silent: true });
+
+    if (sourceModal === "order") {
+      closeOrderCreditModal();
+    } else if (sourceModal === "receipt") {
+      updateCreditBalancePill($("receipt-credit-balance-pill"), cleanPhone);
+      if (alsoMarkPaid) {
+        $("btn-receipt-approve")?.classList.add("hidden");
+        $("btn-receipt-reject")?.classList.add("hidden");
+      }
+    }
+    return true;
   }
 
   function switchTab(tab) {
@@ -1604,6 +1997,28 @@
       switchTab("orders");
       document.querySelector('[data-section="orders"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
+    $("receipt-alert-copy-trigger")?.addEventListener("click", () => {
+      if (state.latestAlertOrderId) {
+        openOrderCreditModal(state.latestAlertOrderId);
+      }
+    });
+    $("receipt-alert-copy-trigger")?.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && state.latestAlertOrderId) {
+        e.preventDefault();
+        openOrderCreditModal(state.latestAlertOrderId);
+      }
+    });
+    $("btn-alert-add-credit")?.addEventListener("click", () => {
+      if (state.latestAlertOrderId) {
+        openOrderCreditModal(state.latestAlertOrderId);
+      }
+    });
+    $("btn-dismiss-alert-banner")?.addEventListener("click", () => {
+      if (state.latestAlertOrderId) {
+        state.dismissedAlertOrderId = state.latestAlertOrderId;
+      }
+      renderReceiptNotifications();
+    });
     $("btn-open-latest-receipt")?.addEventListener("click", () => {
       switchTab("orders");
       if (state.latestPendingReceiptOrderId) {
@@ -1611,25 +2026,110 @@
       }
     });
 
-    // Order approval / rejection / receipt viewer
+    // Order approval / rejection / quick credit / receipt viewer
     $("orders-tbody").addEventListener("click", async (e) => {
+      const creditBtn = e.target.closest(".order-credit-btn");
+      if (creditBtn) {
+        openOrderCreditModal(creditBtn.dataset.orderId);
+        return;
+      }
       const viewBtn = e.target.closest(".order-view-receipt-btn");
       if (viewBtn) {
         openOrderReceiptModal(viewBtn.dataset.orderId);
         return;
       }
-      const btn = e.target.closest(".order-confirm-btn");
-      if (!btn) return;
-      const orderId = btn.dataset.orderId;
-      const status = btn.dataset.status === "REJECTED" ? "REJECTED" : "PAID";
-      await confirmKhqrOrderStatus(orderId, status, btn);
+      const confirmBtn = e.target.closest(".order-confirm-btn");
+      if (confirmBtn) {
+        const orderId = confirmBtn.dataset.orderId;
+        const status = confirmBtn.dataset.status === "REJECTED" ? "REJECTED" : "PAID";
+        await confirmKhqrOrderStatus(orderId, status, confirmBtn);
+        return;
+      }
+      const clickedRow = e.target.closest("tr.order-clickable-row");
+      if (clickedRow && !e.target.closest("button, a, input, select")) {
+        openOrderCreditModal(clickedRow.dataset.orderId);
+      }
     });
 
-    // Receipt Viewer modal bindings
+    // Quick Order Credit modal bindings
+    $("btn-close-order-credit-modal")?.addEventListener("click", closeOrderCreditModal);
+    $("btn-order-credit-cancel")?.addEventListener("click", closeOrderCreditModal);
+    $("order-credit-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("order-credit-modal")) closeOrderCreditModal();
+    });
+    $("btn-order-credit-view-receipt")?.addEventListener("click", (e) => {
+      const oid = e.currentTarget.dataset.orderId || state.activeCreditOrderId;
+      closeOrderCreditModal();
+      if (oid) openOrderReceiptModal(oid);
+    });
+    $("order-credit-phone")?.addEventListener("input", (e) => {
+      updateCreditBalancePill($("order-credit-balance-pill"), e.target.value);
+    });
+    $("order-credit-presets")?.addEventListener("click", async (e) => {
+      const presetBtn = e.target.closest("[data-order-quick-delta]");
+      if (!presetBtn) return;
+      const delta = Number(presetBtn.dataset.orderQuickDelta || 1);
+      await executeQuickCreditForOrder({
+        orderId: state.activeCreditOrderId,
+        phone: $("order-credit-phone")?.value,
+        mode: "delta",
+        amount: delta,
+        note: $("order-credit-note")?.value.trim() || `បន្ថែម +${delta} ពី Order ${state.activeCreditOrderId}`,
+        alsoMarkPaid: Boolean($("order-credit-also-paid")?.checked),
+        triggerBtn: presetBtn,
+        sourceModal: "order"
+      });
+    });
+    $("order-credit-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await executeQuickCreditForOrder({
+        orderId: state.activeCreditOrderId,
+        phone: $("order-credit-phone")?.value,
+        mode: $("order-credit-mode")?.value || "delta",
+        amount: Number($("order-credit-amount")?.value),
+        note: $("order-credit-note")?.value.trim() || "",
+        alsoMarkPaid: Boolean($("order-credit-also-paid")?.checked),
+        triggerBtn: $("btn-order-credit-submit"),
+        sourceModal: "order"
+      });
+    });
+
+    // Receipt Viewer modal bindings + Inline Receipt Credit Grant
     $("btn-close-receipt-modal")?.addEventListener("click", closeReceiptModal);
     $("btn-receipt-close")?.addEventListener("click", closeReceiptModal);
     $("receipt-modal")?.addEventListener("click", (e) => {
       if (e.target === $("receipt-modal")) closeReceiptModal();
+    });
+    $("receipt-credit-phone")?.addEventListener("input", (e) => {
+      updateCreditBalancePill($("receipt-credit-balance-pill"), e.target.value);
+    });
+    $("receipt-quick-presets")?.addEventListener("click", async (e) => {
+      const presetBtn = e.target.closest("[data-receipt-quick-delta]");
+      if (!presetBtn) return;
+      const delta = Number(presetBtn.dataset.receiptQuickDelta || 1);
+      await executeQuickCreditForOrder({
+        orderId: state.activeReceiptOrderId,
+        phone: $("receipt-credit-phone")?.value,
+        mode: "delta",
+        amount: delta,
+        note: $("receipt-credit-note")?.value.trim() || `បន្ថែម +${delta} ពីវិក្កយបត្រ ${state.activeReceiptOrderId}`,
+        alsoMarkPaid: Boolean($("receipt-credit-also-paid")?.checked),
+        triggerBtn: presetBtn,
+        sourceModal: "receipt"
+      });
+    });
+    $("receipt-credit-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await executeQuickCreditForOrder({
+        orderId: state.activeReceiptOrderId,
+        phone: $("receipt-credit-phone")?.value,
+        mode: "delta",
+        amount: Number($("receipt-credit-amount")?.value),
+        note: $("receipt-credit-note")?.value.trim() || "",
+        alsoMarkPaid: Boolean($("receipt-credit-also-paid")?.checked),
+        triggerBtn: $("btn-receipt-grant-credit"),
+        sourceModal: "receipt"
+      });
     });
     $("btn-receipt-approve")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;

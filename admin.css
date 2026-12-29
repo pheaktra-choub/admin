@@ -568,6 +568,17 @@ body {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
 }
 
+.receipt-alert-banner.is-clickable .receipt-alert-copy {
+  cursor: pointer;
+  flex: 1 1 240px;
+}
+
+.receipt-alert-banner.is-clickable .receipt-alert-copy:hover strong,
+.receipt-alert-banner.is-clickable .receipt-alert-copy:focus-visible strong {
+  color: var(--gold-light);
+  text-decoration: underline;
+}
+
 .receipt-alert-copy strong {
   display: block;
   color: #a7f3d0;
@@ -582,6 +593,7 @@ body {
 .receipt-alert-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
@@ -593,6 +605,29 @@ body {
 
 .order-row-has-receipt {
   background: rgba(16, 185, 129, 0.06);
+}
+
+#orders-table tbody tr.order-clickable-row {
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+#orders-table tbody tr.order-clickable-row:hover {
+  background: rgba(212, 175, 55, 0.08);
+}
+
+.credit-balance-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(212, 175, 55, 0.15);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  color: var(--gold-light);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .tab-btn.active {
@@ -1271,6 +1306,88 @@ body {
   flex-wrap: wrap;
 }
 
+.order-credit-modal-card {
+  max-width: 560px;
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.order-credit-receipt-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.inline-receipt-credit-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(212, 175, 55, 0.38);
+  background: linear-gradient(145deg, rgba(212, 175, 55, 0.09), rgba(11, 15, 23, 0.88));
+}
+
+.inline-receipt-credit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 0.86rem;
+  color: var(--gold-light);
+}
+
+.quick-credit-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.inline-receipt-credit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-user-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.quick-user-chip-label {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.quick-user-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.quick-user-chip:hover {
+  border-color: var(--gold-light);
+  color: var(--gold-light);
+}
+
+.order-credit-actions {
+  margin-top: 6px;
+}
+
 .modal-card h3 {
   margin: 0 0 8px;
   color: var(--gold-light);
@@ -1311,6 +1428,17 @@ body {
 .toast.is-error {
   border-color: rgba(255, 107, 107, 0.6);
   color: #fecaca;
+}
+
+.toast.toast-clickable {
+  cursor: pointer;
+  border-color: rgba(212, 175, 55, 0.72);
+  background: rgba(24, 30, 44, 0.96);
+}
+
+.toast.toast-clickable:hover {
+  transform: translateY(-1px);
+  border-color: var(--gold-light);
 }
 
 /* ==================== RESPONSIVE ==================== */
@@ -1816,9 +1944,13 @@ body {
     gap: 8px;
     width: 100%;
   }
-  .order-view-receipt-btn {
+  .order-view-receipt-btn,
+  .order-credit-btn {
     grid-column: 1 / -1;
     width: 100%;
+  }
+  .quick-credit-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .receipt-alert-banner {
     flex-direction: column;
@@ -1826,9 +1958,12 @@ body {
     padding: 12px;
   }
   .receipt-alert-actions {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     gap: 8px;
+  }
+  .receipt-alert-actions > .btn:not(#btn-dismiss-alert-banner) {
+    flex: 1 1 140px;
   }
   .receipt-meta-grid {
     grid-template-columns: minmax(0, 1fr);

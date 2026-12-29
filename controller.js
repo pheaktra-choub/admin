@@ -553,10 +553,17 @@ function createAdminController({
     const totalReceiptsCount = allOrders.filter((o) =>
       Boolean(o.receiptImageDataUrl || o.receiptSubmitted)
     ).length;
+    const pendingOrderCount = allOrders.filter(
+      (o) =>
+        o.paymentStatus !== "PAID" &&
+        o.paymentStatus !== "REJECTED" &&
+        (o.gateMode === "payment" || Boolean(o.receiptImageDataUrl || o.receiptSubmitted))
+    ).length;
     return {
       stats: {
         ...(summary.stats || {}),
         pendingReceiptCount,
+        pendingOrderCount,
         totalReceiptsCount
       },
       users,

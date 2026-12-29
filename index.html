@@ -112,15 +112,18 @@
         <span id="last-updated-text" class="last-updated">ធ្វើបច្ចុប្បន្នភាព៖ -</span>
       </nav>
 
-      <!-- Incoming Receipt Live Alert Banner -->
-      <div id="receipt-alert-banner" class="receipt-alert-banner hidden" role="status" aria-live="polite">
-        <div class="receipt-alert-copy">
-          <strong id="receipt-alert-title">📥 មានវិក្កយបត្របង់ប្រាក់ KHQR ថ្មីចូល!</strong>
+      <!-- Incoming Card / Order / Receipt Live Alert Banner -->
+      <div id="receipt-alert-banner" class="receipt-alert-banner is-clickable hidden" role="region" aria-live="polite" aria-label="ដំណឹងការបញ្ជាទិញថ្មី">
+        <div id="receipt-alert-copy-trigger" class="receipt-alert-copy" role="button" tabindex="0"
+          title="ចុចដើម្បីបើកប្រអប់ផ្ដល់ Credit ភ្លាមៗ">
+          <strong id="receipt-alert-title">📥 មានការផ្ញើកាត / ការបញ្ជាទិញថ្មីចូល!</strong>
           <p id="receipt-alert-desc" class="muted"></p>
         </div>
         <div class="receipt-alert-actions">
-          <button type="button" id="btn-open-latest-receipt" class="btn btn-gold btn-sm">🖼️ Load វិក្កយបត្រថ្មីៗ</button>
+          <button type="button" id="btn-alert-add-credit" class="btn btn-gold btn-sm">⚡ ផ្ដល់ Credit ភ្លាម</button>
+          <button type="button" id="btn-open-latest-receipt" class="btn btn-outline btn-sm hidden">🖼️ Load វិក្កយបត្រថ្មីៗ</button>
           <button type="button" id="btn-jump-orders-tab" class="btn btn-outline btn-sm">🧾 មើលបញ្ជី Order</button>
+          <button type="button" id="btn-dismiss-alert-banner" class="btn btn-ghost btn-xs" aria-label="បិទដំណឹង" title="បិទដំណឹង">✕</button>
         </div>
       </div>
 
@@ -633,7 +636,7 @@ export default {
         <div class="panel-head">
           <div>
             <h2>🧾 ប្រតិបត្តិការ &amp; ផ្ទៀងផ្ទាត់ការបង់ប្រាក់ KHQR ថ្មីៗ</h2>
-            <p class="muted">បញ្ជាក់ <code>PAID</code> ឬ <code>REJECTED</code> ដោយផ្ទាល់សម្រាប់ការបញ្ជាទិញ KHQR។</p>
+            <p class="muted">ចុចលើជួរការបញ្ជាទិញណាមួយ ឬចុច <strong>⚡ ផ្ដល់ Credit</strong> ដើម្បីផ្ដល់ Credit ជូនអតិថិជនលើនេះភ្លាមៗ និងបញ្ជាក់ <code>PAID</code> ឬ <code>REJECTED</code>។</p>
           </div>
         </div>
         <div class="table-responsive">
@@ -722,11 +725,122 @@ export default {
       <div id="receipt-modal-img-wrap" class="receipt-img-wrap hidden">
         <img id="receipt-modal-img" alt="រូបភាពវិក្កយបត្របង់ប្រាក់ KHQR" />
       </div>
+
+      <!-- Inline Quick Credit Grant inside Receipt Viewer Modal -->
+      <div id="receipt-modal-credit-box" class="inline-receipt-credit-box hidden">
+        <div class="inline-receipt-credit-head">
+          <strong>⚡ ផ្ដល់ Credit ភ្លាមៗជូនអតិថិជននេះ</strong>
+          <span id="receipt-credit-balance-pill" class="credit-balance-pill">💎 Credit បច្ចុប្បន្ន៖ 0</span>
+        </div>
+        <div class="quick-credit-presets" id="receipt-quick-presets">
+          <button type="button" class="btn btn-gold btn-xs" data-receipt-quick-delta="1">⚡ +1 Credit</button>
+          <button type="button" class="btn btn-outline btn-xs" data-receipt-quick-delta="3">⚡ +3 Credit</button>
+          <button type="button" class="btn btn-outline btn-xs" data-receipt-quick-delta="5">⚡ +5 Credit</button>
+          <button type="button" class="btn btn-outline btn-xs" data-receipt-quick-delta="10">⚡ +10 Credit</button>
+        </div>
+        <form id="receipt-credit-form" class="inline-receipt-credit-form">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="receipt-credit-phone" class="form-label">លេខទូរស័ព្ទ / Account ID</label>
+              <input type="text" id="receipt-credit-phone" class="form-control form-control-sm" placeholder="ឧ. 0972002227" required />
+            </div>
+            <div class="form-group">
+              <label for="receipt-credit-amount" class="form-label">បន្ថែម Credit (+)</label>
+              <input type="number" id="receipt-credit-amount" class="form-control form-control-sm" value="1" min="-1000" max="10000" step="1" required />
+            </div>
+          </div>
+          <div id="receipt-credit-user-chips" class="quick-user-chips hidden"></div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="receipt-credit-note" class="form-label">ចំណាំ (Note)</label>
+              <input type="text" id="receipt-credit-note" class="form-control form-control-sm" placeholder="ឧ. ផ្ដល់ Credit ពីវិក្កយបត្រ" />
+            </div>
+            <div class="form-group check-align">
+              <label class="check-row">
+                <input type="checkbox" id="receipt-credit-also-paid" checked />
+                <span>✅ បញ្ជាក់ Order នេះជា PAID ផង</span>
+              </label>
+            </div>
+          </div>
+          <button type="submit" id="btn-receipt-grant-credit" class="btn btn-gold btn-sm btn-block">⚡ ផ្ដល់ Credit ឥឡូវនេះ</button>
+        </form>
+      </div>
+
       <div class="modal-actions receipt-modal-actions">
         <a id="btn-receipt-download" class="btn btn-outline btn-sm hidden" href="#" download="payment-receipt.jpg">⬇️ ទាញយកវិក្កយបត្រ</a>
         <button type="button" id="btn-receipt-approve" class="btn btn-success-soft btn-sm hidden">✅ អនុម័ត (PAID)</button>
         <button type="button" id="btn-receipt-reject" class="btn btn-danger-soft btn-sm hidden">❌ បដិសេធ</button>
         <button type="button" id="btn-receipt-close" class="btn btn-ghost btn-sm">បិទ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Order Credit Grant Modal (ចុចលើការបញ្ជាទិញ ឬដំណឹងភ្លាម បើកប្រអប់ផ្ដល់ Credit ភ្លាម) -->
+  <div id="order-credit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="order-credit-title">
+    <div class="modal-card order-credit-modal-card">
+      <div class="receipt-modal-head">
+        <h3 id="order-credit-title">⚡ ផ្ដល់ Credit រហ័សជូនអតិថិជន</h3>
+        <button type="button" id="btn-close-order-credit-modal" class="btn btn-ghost btn-xs" aria-label="បិទ">✕</button>
+      </div>
+
+      <div id="order-credit-summary" class="receipt-meta-grid order-credit-summary"></div>
+
+      <div id="order-credit-receipt-bar" class="order-credit-receipt-bar hidden">
+        <span class="badge badge-receipt">📥 ការបញ្ជាទិញនេះមានរូបភាពវិក្កយបត្រភ្ជាប់</span>
+        <button type="button" id="btn-order-credit-view-receipt" class="btn btn-outline btn-xs">🖼️ Load មើលវិក្កយបត្រ</button>
+      </div>
+
+      <div class="inline-receipt-credit-box">
+        <div class="inline-receipt-credit-head">
+          <strong>ចុចផ្ដល់ Credit ១ ភ្លែត (1-Click)</strong>
+          <span id="order-credit-balance-pill" class="credit-balance-pill">💎 Credit បច្ចុប្បន្ន៖ 0</span>
+        </div>
+
+        <div class="quick-credit-presets" id="order-credit-presets">
+          <button type="button" class="btn btn-gold btn-sm" data-order-quick-delta="1">⚡ +1 Credit</button>
+          <button type="button" class="btn btn-outline btn-sm" data-order-quick-delta="3">⚡ +3 Credit</button>
+          <button type="button" class="btn btn-outline btn-sm" data-order-quick-delta="5">⚡ +5 Credit</button>
+          <button type="button" class="btn btn-outline btn-sm" data-order-quick-delta="10">⚡ +10 Credit</button>
+        </div>
+
+        <form id="order-credit-form" class="inline-receipt-credit-form">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="order-credit-phone" class="form-label">លេខទូរស័ព្ទ / Account ID អតិថិជន</label>
+              <input type="text" id="order-credit-phone" class="form-control form-control-sm" placeholder="ឧ. 0972002227" required />
+            </div>
+            <div class="form-group">
+              <label for="order-credit-mode" class="form-label">របៀបផ្ដល់</label>
+              <select id="order-credit-mode" class="form-control form-control-sm">
+                <option value="delta">+ បន្ថែម / កាត់ (Delta)</option>
+                <option value="absolute">= កំណត់ចំនួនសរុប (Set)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="order-credit-user-chips" class="quick-user-chips hidden"></div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="order-credit-amount" class="form-label">ចំនួន Credit</label>
+              <input type="number" id="order-credit-amount" class="form-control form-control-sm" value="1" min="-1000" max="10000" step="1" required />
+            </div>
+            <div class="form-group">
+              <label for="order-credit-note" class="form-label">កំណត់ចំណាំ (Note)</label>
+              <input type="text" id="order-credit-note" class="form-control form-control-sm" placeholder="ឧ. ផ្ដល់ Credit ពីការបញ្ជាទិញ" />
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="order-credit-also-paid" checked />
+            <span>✅ បញ្ជាក់ការបញ្ជាទិញ (Order) នេះជា PAID ព្រមគ្នាផង</span>
+          </label>
+
+          <div class="modal-actions order-credit-actions">
+            <button type="button" id="btn-order-credit-cancel" class="btn btn-ghost btn-sm">បោះបង់</button>
+            <button type="submit" id="btn-order-credit-submit" class="btn btn-gold btn-sm">⚡ បញ្ជាក់ផ្ដល់ Credit</button>
+          </div>
+        </form>
       </div>
     </div>
   </div>
