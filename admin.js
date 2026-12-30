@@ -120,42 +120,8 @@
 
   function resolveOrderContext(ord) {
     const orderId = String(ord?.orderId || "").trim();
-    const rawPhone = normalizePhoneKey(ord?.customer?.phone || ord?.userId || "");
-    let phone = rawPhone;
-    let account = findUserByPhoneOrAccount(phone);
-
-    if (!phone) {
-      const targetName = String(ord?.receiptAccountName || ord?.customer?.payerAccountName || ord?.customer?.name || "")
-        .trim()
-        .toLowerCase();
-      const targetTg = String(ord?.customer?.telegramUsername || ord?.customer?.telegram || "")
-        .trim()
-        .replace(/^@+/, "")
-        .toLowerCase();
-      const list = state.allUsersCache || [];
-      if (targetName && targetName !== "-") {
-        const matchedByName = list.filter(
-          (u) => !u.isGuestSession && u.phone && String(u.name || "").trim().toLowerCase() === targetName
-        );
-        if (matchedByName.length === 1) {
-          account = matchedByName[0];
-          phone = normalizePhoneKey(account.phone || account.accountKey);
-        }
-      }
-      if (!phone && targetTg) {
-        const matchedByTg = list.filter((u) => {
-          const utg = String(u.telegramUsername || u.telegram || "")
-            .trim()
-            .replace(/^@+/, "")
-            .toLowerCase();
-          return !u.isGuestSession && u.phone && utg === targetTg;
-        });
-        if (matchedByTg.length === 1) {
-          account = matchedByTg[0];
-          phone = normalizePhoneKey(account.phone || account.accountKey);
-        }
-      }
-    }
+    const phone = normalizePhoneKey(ord?.customer?.phone || ord?.unlockedByPhone || ord?.userId || "");
+    const account = findUserByPhoneOrAccount(phone);
 
     const custName =
       String(ord?.customer?.name || ord?.receiptAccountName || account?.name || "").trim() || "-";
@@ -629,6 +595,21 @@
     $("stat-total-users").textContent = Number(s.totalUsers || 0).toLocaleString();
     $("stat-paid-users").textContent = Number(s.paidOrCreditUsersCount || 0).toLocaleString();
     $("stat-total-credits").textContent = Number(s.totalCredits || 0).toLocaleString();
+    if ($("stat-total-used-credits")) {
+      $("stat-total-used-credits").textContent = Number(s.totalUsedCredits || 0).toLocaleString();
+    }
+    if ($("stat-total-all-credits")) {
+      $("stat-total-all-credits").textContent = Number(s.totalAllCredits || 0).toLocaleString();
+    }
+    if ($("stat-exhausted-users")) {
+      $("stat-exhausted-users").textContent = Number(s.exhaustedUsersCount || 0).toLocaleString();
+    }
+    if ($("stat-unpurchased-credits")) {
+      $("stat-unpurchased-credits").textContent = Number(s.totalUnpurchasedCredits || 0).toLocaleString();
+    }
+    if ($("stat-unpurchased-users")) {
+      $("stat-unpurchased-users").textContent = Number(s.unpurchasedCreditUsersCount || 0).toLocaleString();
+    }
     $("stat-paid-orders").textContent = Number(s.paidOrdersCount || 0).toLocaleString();
     $("stat-total-orders").textContent = Number(s.totalOrders || 0).toLocaleString();
 
@@ -654,6 +635,12 @@
     $("cnt-online-free").textContent = s.onlineFreeUsersCount ?? all.filter((u) => u.isOnline && u.isFreeUser).length;
     $("cnt-free").textContent = s.totalFreeUsersCount ?? all.filter((u) => u.isFreeUser).length;
     $("cnt-paid").textContent = s.paidOrCreditUsersCount ?? all.filter((u) => !u.isFreeUser).length;
+    if ($("cnt-exhausted")) {
+      $("cnt-exhausted").textContent = s.exhaustedUsersCount ?? all.filter((u) => u.isExhausted).length;
+    }
+    if ($("cnt-unpurchased")) {
+      $("cnt-unpurchased").textContent = s.unpurchasedCreditUsersCount ?? all.filter((u) => u.hasUnpurchasedCredits).length;
+    }
   }
 
   function isEditingUsersTable() {
@@ -737,11 +724,23 @@
         const viewText = u.currentView ? VIEW_LABELS[u.currentView] || u.currentView : "";
         const lastSeenText = formatRelativeTime(u.lastSeenAt);
 
-        const tierBadge = u.isPaid
-          ? `<span class="badge badge-paid">${escapeHtml(u.tierLabel || "បានទូទាត់ KHQR")}</span>`
-          : u.credits > 0
-            ? `<span class="badge badge-credit">${escapeHtml(u.tierLabel || "មាន Credit")}</span>`
-            : `<span class="badge badge-free">${escapeHtml(u.tierLabel || "ប្រើឥតគិតថ្លៃ (Free)")}</span>`;
+        const remainCredits = Math.max(0, Number(u.credits) || 0);
+        const usedCredits = Math.max(0, Number(u.usedCredits) || 0);
+        const totalAllCredits = Math.max(0, Number(u.totalCredits ?? remainCredits + usedCredits) || 0);
+        const purchasedEst = Math.max(0, Number(u.purchasedCreditsEstimated) || 0);
+        const unpurchased = Math.max(0, Number(u.unpurchasedCredits) || 0);
+
+        const tierBadge = u.isExhausted
+          ? `<span class="badge badge-info">⌛ ${escapeHtml(u.tierLabel || "ប្រើអស់ Credit")}</span>`
+          : u.isPaid
+            ? `<span class="badge badge-paid">${escapeHtml(u.tierLabel || "បានទូទាត់ KHQR")}</span>`
+            : remainCredits > 0
+              ? `<span class="badge badge-credit">${escapeHtml(u.tierLabel || "មាន Credit")}</span>`
+              : `<span class="badge badge-free">${escapeHtml(u.tierLabel || "ប្រើឥតគិតថ្លៃ (Free)")}</span>`;
+
+        const anomalyBadge = u.hasUnpurchasedCredits
+          ? `<span class="badge badge-danger" title="Credit សរុប (${totalAllCredits}) លើសពីការទូទាត់ KHQR PAID (${purchasedEst})">⚠️ លើសការទិញ +${unpurchased}</span>`
+          : "";
 
         let grantBoxHtml = "";
         if (u.phone) {
@@ -790,10 +789,15 @@
               <div class="view-chip">🕒 ${escapeHtml(lastSeenText)}</div>
             </td>
             <td class="td-credit" data-label="Credit &amp; ប្រភេទប្រើប្រាស់">
-              <div class="credit-balance">💰 ${Number(u.credits || 0).toLocaleString()} Credit</div>
-              <div style="margin-top:4px;">${tierBadge}</div>
-              <div class="view-chip">📦 ${Number(u.paidOrdersCount || 0)}/${Number(u.totalOrders || 0)} Order បានបង់</div>
+              <div class="credit-summary-grid">
+                <span class="credit-stat-chip is-remain">💎 នៅសល់ <strong>${remainCredits.toLocaleString()}</strong></span>
+                <span class="credit-stat-chip is-used">📤 ធ្លាប់ប្រើ <strong>${usedCredits.toLocaleString()}</strong></span>
+                <span class="credit-stat-chip is-total">Σ សរុប <strong>${totalAllCredits.toLocaleString()}</strong></span>
+              </div>
+              <div style="margin-top:5px; display:flex; flex-wrap:wrap; gap:4px; align-items:center;">${tierBadge}${anomalyBadge}</div>
+              <div class="view-chip">📦 ${Number(u.paidOrdersCount || 0)}/${Number(u.totalOrders || 0)} Order បានបង់ (ទិញ ~${purchasedEst} Credit)</div>
               ${u.lastNote ? `<div class="row-note">📝 ${escapeHtml(u.lastNote)}</div>` : ""}
+              ${phoneStr ? `<div style="margin-top:5px;"><button type="button" class="btn btn-outline btn-xs open-credit-ledger-btn" data-ledger-phone="${phoneStr}">📜 ប្រវត្តិ Credit (${totalAllCredits})</button></div>` : ""}
             </td>
             <td class="td-actions" data-label="ប្រអប់ផ្ដល់ Credit ដោយផ្ទាល់">${grantBoxHtml}</td>
           </tr>
@@ -1049,8 +1053,12 @@
              <div class="view-chip">🧾 ${escapeHtml(receiptAcct || custName)}${ord.receiptSubmittedAt ? ` • ${escapeHtml(formatRelativeTime(ord.receiptSubmittedAt))}` : ""}</div>`
           : "";
 
+        const alreadyCreditedHtml = ord.creditGranted
+          ? `<div class="view-chip"><span class="badge badge-paid">✓ បានផ្ដល់ +${Number(ord.creditGrantedAmount || 0)} Credit រួច${ord.creditGrantedToPhone ? ` (${escapeHtml(ord.creditGrantedToPhone)})` : ""}</span></div>`
+          : "";
+
         const actionBtns = [
-          `<button type="button" class="btn btn-gold btn-xs order-credit-btn" data-order-id="${oid}">⚡ ផ្ដល់ Credit</button>`
+          `<button type="button" class="btn ${ord.creditGranted ? "btn-outline" : "btn-gold"} btn-xs order-credit-btn" data-order-id="${oid}">${ord.creditGranted ? "✓ ផ្ដល់រួច / កែ" : "⚡ ផ្ដល់ Credit"}</button>`
         ];
         if (hasReceipt) {
           actionBtns.push(
@@ -1071,7 +1079,7 @@
             <td class="td-stack mono-wrap" data-label="លេខកូដ Order">${oid}<div class="view-chip">${escapeHtml(formatRelativeTime(ord.updatedAt || ord.createdAt))}</div></td>
             <td data-label="អតិថិជន"><strong>${escapeHtml(custName)}</strong><div class="view-chip">📞 ${escapeHtml(custPhone)}</div>${creditChipHtml}${cardChipHtml}</td>
             <td data-label="គម្រោង / ទឹកប្រាក់">${escapeHtml(ord.payment?.planName || ord.gateMode || "-")}<div class="view-chip">${escapeHtml(amountStr)}</div></td>
-            <td class="td-stack" data-label="ស្ថានភាព &amp; វិក្កយបត្រ"><span class="badge ${badgeCls}">${escapeHtml(st)}</span>${receiptMetaHtml}</td>
+            <td class="td-stack" data-label="ស្ថានភាព &amp; វិក្កយបត្រ"><span class="badge ${badgeCls}">${escapeHtml(st)}</span>${alreadyCreditedHtml}${receiptMetaHtml}</td>
             <td class="td-stack" data-label="សកម្មភាព">
               <div class="btn-row order-action-row">${actionBtns.join("")}</div>
             </td>
@@ -1342,14 +1350,187 @@
     }
   }
 
+  function buildGrantConfirmDetails({ phone, delta, absoluteCredits, orderId = "", targetOrder = null, suggestedCredits = null }) {
+    const cleanPhone = normalizePhoneKey(phone);
+    const user = findUserByPhoneOrAccount(cleanPhone);
+    const name = user?.name || cleanPhone;
+    const curRemain = Math.max(0, Number(user?.credits) || 0);
+    const curUsed = Math.max(0, Number(user?.usedCredits) || 0);
+    const paidOrders = Number(user?.paidOrdersCount || 0);
+    const purchasedEst = Number(user?.purchasedCreditsEstimated || 0);
+    const isAbs = absoluteCredits !== undefined;
+    const nextBalance = isAbs
+      ? Math.max(0, Math.round(Number(absoluteCredits) || 0))
+      : Math.max(0, Math.round(curRemain + (Number(delta) || 0)));
+    const changeDelta = nextBalance - curRemain;
+
+    const lines = [
+      `គណនី៖ ${name} (${cleanPhone})`,
+      `សមតុល្យបច្ចុប្បន្ន៖ នៅសល់ ${curRemain} • ធ្លាប់ប្រើ ${curUsed} • សរុប ${curRemain + curUsed}`,
+      `ប្រវត្តិទូទាត់ KHQR PAID៖ ${paidOrders} Order (~${purchasedEst} Credit)`,
+      `សកម្មភាព៖ ${isAbs ? `កំណត់សល់ថ្មី = ${nextBalance}` : `${changeDelta >= 0 ? `+${changeDelta}` : changeDelta} Credit`} -> សល់ថ្មី ${nextBalance} Credit`
+    ];
+
+    const warnings = [];
+    if (changeDelta > 0 && paidOrders === 0 && !orderId) {
+      warnings.push("⚠️ គណនីនេះមិនទាន់មាន Order PAID ក្នុងប្រព័ន្ធទេ!");
+    }
+    if (orderId && targetOrder?.paymentStatus === "REJECTED") {
+      warnings.push(`🚫 Order ${orderId} ត្រូវបានបដិសេធ (REJECTED)!`);
+    }
+    if (orderId && targetOrder?.creditGranted) {
+      warnings.push(`⚠️ Order ${orderId} បានផ្ដល់ +${targetOrder.creditGrantedAmount || "?"} Credit រួចហើយ!`);
+    }
+    if (orderId && !isAbs && suggestedCredits > 0 && Number(delta) > suggestedCredits) {
+      warnings.push(`⚠️ Order ${orderId} ជាកញ្ចប់ ${suggestedCredits} Credit តែអ្នកកំពុងផ្ដល់ +${delta} Credit!`);
+    }
+    if (warnings.length) {
+      lines.push("", ...warnings);
+    }
+    return { lines: lines.join("\n"), hasWarning: warnings.length > 0 };
+  }
+
+  function closeCreditLedgerModal() {
+    $("credit-ledger-modal")?.classList.add("hidden");
+  }
+
+  async function openCreditLedgerModal(phone) {
+    const cleanPhone = normalizePhoneKey(phone);
+    if (!cleanPhone) return;
+    const modal = $("credit-ledger-modal");
+    const titleEl = $("credit-ledger-title");
+    const summaryEl = $("credit-ledger-summary");
+    const alertEl = $("credit-ledger-alert");
+    const listEl = $("credit-ledger-list");
+    const unlocksEl = $("credit-ledger-unlocks");
+    if (!modal) return;
+
+    if (titleEl) titleEl.textContent = `📜 ប្រវត្តិ Credit • ${cleanPhone}`;
+    if (listEl) listEl.innerHTML = `<div class="muted">⏳ កំពុងផ្ទុកប្រវត្តិ Credit...</div>`;
+    if (alertEl) alertEl.classList.add("hidden");
+    if (unlocksEl) unlocksEl.classList.add("hidden");
+    modal.classList.remove("hidden");
+
+    try {
+      const data = await apiRequest(`/api/admin/credits/history?phone=${encodeURIComponent(cleanPhone)}`);
+      const u = data.summaryUser || {};
+      const remain = Math.max(0, Number(u.credits) || 0);
+      const used = Math.max(0, Number(u.usedCredits) || 0);
+      const total = remain + used;
+      const purchased = Math.max(0, Number(u.purchasedCreditsEstimated) || 0);
+      const unpurchased = Math.max(0, total - purchased);
+
+      if (titleEl) {
+        titleEl.textContent = `📜 ប្រវត្តិ Credit • ${u.name || cleanPhone} (${cleanPhone})`;
+      }
+      if (summaryEl) {
+        summaryEl.innerHTML = `
+          <div><span>នៅសល់បច្ចុប្បន្ន</span><strong>💎 ${remain} Credit</strong></div>
+          <div><span>ធ្លាប់ប្រើពីមុន</span><strong>📤 ${used} Credit</strong></div>
+          <div><span>សរុបទាំងអស់ (រួមប្រើអស់)</span><strong>Σ ${total} Credit</strong></div>
+          <div><span>ទូទាត់ KHQR PAID (~Credit)</span><strong>💳 ${Number(u.paidOrdersCount || 0)} Order (~${purchased} Credit)</strong></div>
+        `;
+      }
+      if (alertEl) {
+        if (unpurchased > 0) {
+          alertEl.textContent = `⚠️ សម្គាល់៖ គណនីនេះមាន Credit សរុប ${total} Credit ប៉ុន្តែ Order PAID មានត្រឹម ~${purchased} Credit (លើសការទិញ +${unpurchased} Credit)។`;
+          alertEl.classList.remove("hidden");
+        } else {
+          alertEl.classList.add("hidden");
+        }
+      }
+
+      const ledger = Array.isArray(data.ledger) ? data.ledger : [];
+      if (listEl) {
+        if (!ledger.length) {
+          listEl.innerHTML = `<div class="muted">មិនទាន់មានកំណត់ត្រាក្នុង Credit Ledger ថ្មីទេ (គណនីនេះប្រហែលប្រើ ឬផ្ដល់មុនពេលដាក់ Ledger)។ សូមពិនិត្យបញ្ជី Export ID ខាងក្រោម។</div>`;
+        } else {
+          listEl.innerHTML = ledger
+            .map((entry) => {
+              const deltaNum = Number(entry.delta || 0);
+              const deltaTxt = deltaNum > 0 ? `+${deltaNum}` : `${deltaNum}`;
+              const cls = deltaNum >= 0 ? "is-plus" : "is-minus";
+              const typeLabel =
+                entry.eventType === "use"
+                  ? "📤 ប្រើប្រាស់"
+                  : entry.eventType === "set"
+                    ? "⚙️ កំណត់សរុប"
+                    : "⚡ ផ្ដល់ Credit";
+              const metaBits = [
+                entry.orderId ? `Order: ${entry.orderId}` : "",
+                entry.actor ? `ដោយ: ${entry.actor}` : "",
+                entry.createdAt ? formatRelativeTime(entry.createdAt) : ""
+              ]
+                .filter(Boolean)
+                .join(" • ");
+              return `
+                <div class="credit-ledger-item">
+                  <div>
+                    <div><strong>${typeLabel}</strong> ${entry.note ? `— ${escapeHtml(entry.note)}` : ""}</div>
+                    <div class="view-chip">${escapeHtml(metaBits)} • សល់ក្រោយ: ${Number(entry.balanceAfter || 0)} • ប្រើសរុប: ${Number(entry.usedAfter || 0)}</div>
+                  </div>
+                  <div class="credit-ledger-delta ${cls}">${escapeHtml(deltaTxt)}</div>
+                </div>
+              `;
+            })
+            .join("");
+        }
+      }
+
+      const unlocks = Array.isArray(data.unlockedOrderIds) ? data.unlockedOrderIds : [];
+      if (unlocksEl && unlocks.length) {
+        unlocksEl.innerHTML = `<strong>📤 កាតដែលធ្លាប់ទាញយកដោយកាត់ Credit (${unlocks.length}${used > unlocks.length ? ` / ប្រើសរុប ${used}` : ""})៖</strong><div class="mono-wrap" style="margin-top:4px;">${unlocks.map((id) => escapeHtml(id)).join(", ")}</div>`;
+        unlocksEl.classList.remove("hidden");
+      }
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<div class="form-error">❌ ទាញប្រវត្តិមិនបាន៖ ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
   // ==================== ACTIONS ====================
-  async function grantCredits({ phone, delta, absoluteCredits, note, triggerBtn = null, skipReload = false }) {
+  async function grantCredits({
+    phone,
+    delta,
+    absoluteCredits,
+    note,
+    orderId = "",
+    allowDuplicateOrderGrant = false,
+    skipConfirm = false,
+    triggerBtn = null,
+    skipReload = false
+  }) {
     const cleanPhone = String(phone || "").trim();
     if (!cleanPhone) {
       showToast("សូមបញ្ចូលលេខទូរស័ព្ទ ឬ ID គណនីជាមុនសិន។", "error");
       return null;
     }
-    const payload = { phone: cleanPhone, note: String(note || "").trim() };
+
+    if (!skipConfirm) {
+      const targetOrd = orderId
+        ? (state.recentOrders || []).find((o) => o && String(o.orderId) === String(orderId))
+        : null;
+      const suggestedCredits = targetOrd ? getSuggestedCreditsForOrder(targetOrd) : null;
+      const { lines, hasWarning } = buildGrantConfirmDetails({
+        phone: cleanPhone,
+        delta,
+        absoluteCredits,
+        orderId,
+        targetOrder: targetOrd,
+        suggestedCredits
+      });
+      const confirmed = await askConfirm(
+        hasWarning ? "⚠️ សូមពិនិត្យមុនផ្ដល់ Credit!" : "បញ្ជាក់ការផ្ដល់ / កែប្រែ Credit",
+        lines
+      );
+      if (!confirmed) return null;
+    }
+
+    const payload = {
+      phone: cleanPhone,
+      note: String(note || "").trim(),
+      ...(orderId ? { orderId: String(orderId).trim() } : {}),
+      ...(allowDuplicateOrderGrant ? { allowDuplicateOrderGrant: true } : {})
+    };
     if (absoluteCredits !== undefined) {
       payload.credits = Number(absoluteCredits);
     } else {
@@ -1360,12 +1541,32 @@
     try {
       const res = await apiRequest("/api/credits/grant", { method: "POST", body: payload });
       state.drafts.delete(cleanPhone);
-      showToast(`✅ បានធ្វើបច្ចុប្បន្នភាព Credit ជូន ${res.phone} -> ${res.credits} Credit`, "success");
+      showToast(`✅ បានធ្វើបច្ចុប្បន្នភាព Credit ជូន ${res.phone} -> នៅសល់ ${res.credits} Credit`, "success");
       if (!skipReload) {
         await loadOverview({ silent: true });
       }
       return res;
     } catch (err) {
+      if (err.status === 409 && !allowDuplicateOrderGrant && orderId) {
+        const override = await askConfirm(
+          "⚠️ ការពារការផ្ដល់ Credit ជាន់គ្នា!",
+          `${err.message}\n\nតើអ្នកពិតជាចង់បន្ថែម Credit ម្ដងទៀតសម្រាប់ Order ${orderId} មែនទេ?`
+        );
+        if (override) {
+          return await grantCredits({
+            phone: cleanPhone,
+            delta,
+            absoluteCredits,
+            note,
+            orderId,
+            allowDuplicateOrderGrant: true,
+            skipConfirm: true,
+            triggerBtn,
+            skipReload
+          });
+        }
+        return null;
+      }
       if (err.status !== 401) showToast(`❌ ផ្ដល់ Credit បរាជ័យ៖ ${err.message}`, "error");
       return null;
     } finally {
@@ -1398,6 +1599,7 @@
       delta: mode === "delta" ? numericAmt : undefined,
       absoluteCredits: mode === "absolute" ? numericAmt : undefined,
       note: note || `ផ្ដល់ Credit ពី Order ${orderId}`,
+      orderId,
       triggerBtn,
       skipReload: true
     });
@@ -1610,8 +1812,14 @@
       if (btn) btn.click();
     });
 
-    // Delegated clicks inside Users Table (Quick presets + Inline grant)
+    // Delegated clicks inside Users Table (Credit ledger + Quick presets + Inline grant)
     $("users-tbody").addEventListener("click", async (e) => {
+      const ledgerBtn = e.target.closest("[data-ledger-phone]");
+      if (ledgerBtn) {
+        await openCreditLedgerModal(ledgerBtn.dataset.ledgerPhone);
+        return;
+      }
+
       const presetBtn = e.target.closest("[data-quick-phone]");
       if (presetBtn) {
         const phone = presetBtn.dataset.quickPhone;
@@ -2092,6 +2300,13 @@
         triggerBtn: $("btn-order-credit-submit"),
         sourceModal: "order"
       });
+    });
+
+    // Credit Ledger modal close bindings
+    $("btn-close-credit-ledger-modal")?.addEventListener("click", closeCreditLedgerModal);
+    $("btn-credit-ledger-close")?.addEventListener("click", closeCreditLedgerModal);
+    $("credit-ledger-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("credit-ledger-modal")) closeCreditLedgerModal();
     });
 
     // Receipt Viewer modal bindings + Inline Receipt Credit Grant

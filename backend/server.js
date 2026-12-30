@@ -57,6 +57,7 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin/overview": ["GET", "POST"],
   "/api/admin/orders/receipt": ["GET", "POST"],
   "/api/admin/users": ["GET", "POST"],
+  "/api/admin/credits/history": ["GET", "POST"],
   "/api/admin/downloads/free-stats": ["GET", "POST"],
   "/api/admin/settings": ["GET", "POST"],
   "/api/admin/commands": ["POST"],
@@ -471,6 +472,16 @@ function createAdminServer(options = {}) {
         return;
       }
 
+      if ((req.method === "GET" || req.method === "POST") && pathname === "/api/admin/credits/history") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = req.method === "POST" ? await parseJsonBody(req) : {};
+        const phone = String(body.phone || urlObj.searchParams.get("phone") || "").trim();
+        const limit = Number(body.limit || urlObj.searchParams.get("limit") || 150) || 150;
+        const out = adminController.getUserCreditHistory(phone, limit);
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
+        return;
+      }
+
       if ((req.method === "GET" || req.method === "POST") && pathname === "/api/admin/settings") {
         if (!requireAdmin(req, res, config, corsOrigin)) return;
         if (req.method === "GET") {
@@ -595,7 +606,12 @@ function createAdminServer(options = {}) {
       sendJson(res, 404, { ok: false, error: "API route not found" }, corsOrigin);
     } catch (err) {
       const code = err.statusCode || 500;
-      sendJson(res, code, { ok: false, error: err.message || "Internal server error" }, corsOrigin);
+      sendJson(
+        res,
+        code,
+        { ok: false, error: err.message || "Internal server error", ...(err.code ? { code: err.code } : {}) },
+        corsOrigin
+      );
     }
   }
 

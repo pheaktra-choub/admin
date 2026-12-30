@@ -633,8 +633,56 @@ function createAdminController({
     }
     const isAbsolute = body.credits !== undefined && body.delta === undefined && body.amount === undefined;
     const val = isAbsolute ? body.credits : (body.delta !== undefined ? body.delta : body.amount);
-    const account = await store.grantCredits(phone, val, { absolute: isAbsolute, note: body.note });
-    return { phone: account.accountKey, credits: account.credits };
+    const orderId = String(body.orderId || "").trim();
+    const account = await store.grantCredits(phone, val, {
+      absolute: isAbsolute,
+      note: body.note,
+      orderId,
+      allowDuplicateOrderGrant: Boolean(body.allowDuplicateOrderGrant || body.force),
+      source: body.source || (orderId ? "order-credit" : "admin-manual"),
+      actor: body.actor || "admin-panel"
+    });
+    const usedCredits = Math.max(
+      0,
+      Number(account.usedCredits) || 0,
+      Array.isArray(account.unlockedOrderIds) ? account.unlockedOrderIds.length : 0
+    );
+    return {
+      phone: account.accountKey,
+      credits: account.credits,
+      usedCredits,
+      totalCredits: account.credits + usedCredits
+    };
+  }
+
+  function getUserCreditHistory(phone = "", limit = 150) {
+    const cleanPhone = String(phone || "").trim();
+    const summary = store.getAdminUsersSummary();
+    const summaryUser = cleanPhone
+      ? summary.users.find((u) => u.phone === cleanPhone || u.id === cleanPhone) || null
+      : null;
+    const acc = cleanPhone ? store.getAccount(cleanPhone) : null;
+    const ledger = typeof store.listCreditLedger === "function"
+      ? store.listCreditLedger({ phone: cleanPhone, limit })
+      : [];
+    const unlockedOrderIds = acc && Array.isArray(acc.unlockedOrderIds)
+      ? [...acc.unlockedOrderIds].reverse()
+      : [];
+    const paidOrders = cleanPhone
+      ? store
+          .listOrders()
+          .filter((o) => String(o?.customer?.phone || o?.unlockedByPhone || "").trim() === cleanPhone)
+          .slice(0, 50)
+          .map(sanitizeOrderForOverview)
+      : [];
+    return {
+      phone: cleanPhone,
+      stats: summary.stats,
+      summaryUser,
+      ledger,
+      unlockedOrderIds,
+      paidOrders
+    };
   }
 
   async function notifyPaidConfirmation(order, khqrResult, chatIdOverride = "") {
@@ -1346,6 +1394,11 @@ function createAdminController({
     if (action === "get_settings") {
       return { statusCode: 200, body: { ok: true, action, settings: getSanitizedSettings() } };
     }
+    if (action === "get_credit_ledger") {
+      const phone = String(body.phone || "").trim();
+      const limit = Number(body.limit) || 150;
+      return { statusCode: 200, body: { ok: true, action, ...getUserCreditHistory(phone, limit) } };
+    }
     if (method === "GET" && action === "get_webhook_info") {
       return { statusCode: 200, body: { ok: true, action, ...(await getWebhookInfo()) } };
     }
@@ -1810,6 +1863,7 @@ function createAdminController({
     getOverview,
     getOrderReceipt,
     getUsers,
+    getUserCreditHistory,
     getFreeDownloadStats,
     grantAccountCredits,
     notifyPaidConfirmation,

@@ -154,14 +154,20 @@
         </article>
 
         <article class="stat-card" data-quick-filter="paid" role="button" tabindex="0"
-          title="ចុចដើម្បីច្រោះមើលអ្នកមាន Credit ឬបានបង់ប្រាក់">
+          title="ចុចដើម្បីច្រោះមើលអ្នកមាន Credit ធ្លាប់ប្រើ ឬបានបង់ប្រាក់">
           <div class="stat-head">
-            <span class="stat-label">មាន Credit / បង់ប្រាក់</span>
+            <span class="stat-label">មាន Credit / ធ្លាប់ប្រើ / បង់ប្រាក់</span>
             <span class="stat-icon">💎</span>
           </div>
           <div class="stat-value" id="stat-paid-users">0</div>
           <div class="stat-sub">
-            Credit សរុបក្នុងប្រព័ន្ធ៖ <strong id="stat-total-credits">0</strong>
+            នៅសល់៖ <strong id="stat-total-credits">0</strong> •
+            ធ្លាប់ប្រើ៖ <strong id="stat-total-used-credits">0</strong> •
+            សរុបទាំងអស់៖ <strong id="stat-total-all-credits">0</strong>
+          </div>
+          <div class="stat-sub">
+            ប្រើអស់ (សល់ 0)៖ <strong id="stat-exhausted-users">0</strong> នាក់ •
+            លើស/គ្មាន Order PAID៖ <strong id="stat-unpurchased-credits">0</strong> Credit (<strong id="stat-unpurchased-users">0</strong> នាក់)
           </div>
         </article>
 
@@ -263,7 +269,13 @@
               ប្រើឥតគិតថ្លៃសរុប <span class="count-chip" id="cnt-free">0</span>
             </button>
             <button type="button" class="filter-pill" data-filter="paid">
-              💎 មាន Credit / បង់ប្រាក់ <span class="count-chip" id="cnt-paid">0</span>
+              💎 មាន Credit / ធ្លាប់ប្រើ <span class="count-chip" id="cnt-paid">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="exhausted">
+              ⌛ ប្រើអស់ Credit <span class="count-chip" id="cnt-exhausted">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="unpurchased">
+              ⚠️ Credit លើស / គ្មាន Order PAID <span class="count-chip" id="cnt-unpurchased">0</span>
             </button>
           </div>
 
@@ -841,6 +853,25 @@ export default {
             <button type="submit" id="btn-order-credit-submit" class="btn btn-gold btn-sm">⚡ បញ្ជាក់ផ្ដល់ Credit</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- User Credit History / Ledger Modal -->
+  <div id="credit-ledger-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="credit-ledger-title">
+    <div class="modal-card credit-ledger-modal-card">
+      <div class="receipt-modal-head">
+        <h3 id="credit-ledger-title">📜 ប្រវត្តិ Credit អតិថិជន</h3>
+        <button type="button" id="btn-close-credit-ledger-modal" class="btn btn-ghost btn-xs" aria-label="បិទ">✕</button>
+      </div>
+      <div id="credit-ledger-summary" class="receipt-meta-grid"></div>
+      <div id="credit-ledger-alert" class="credit-ledger-alert hidden"></div>
+      <div id="credit-ledger-list" class="credit-ledger-list">
+        <div class="muted">កំពុងទាញទិន្នន័យប្រវត្តិ Credit...</div>
+      </div>
+      <div id="credit-ledger-unlocks" class="credit-ledger-unlocks hidden"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-credit-ledger-close" class="btn btn-ghost btn-sm">បិទ</button>
       </div>
     </div>
   </div>

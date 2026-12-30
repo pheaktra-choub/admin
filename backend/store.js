@@ -48,6 +48,7 @@ function createEmptyCache() {
   return {
     orders: {},
     accounts: {},
+    creditLedger: [],
     sessions: {},
     authSessions: {},
     telegramConnects: {},
@@ -71,6 +72,11 @@ function parseJsonValue(val, fallback) {
 
 function rowToAccount(row) {
   if (!row || !row.account_key) return null;
+  const parsedUnlocks = parseJsonValue(row.unlocked_order_ids, []);
+  const unlockedOrderIds = Array.isArray(parsedUnlocks) ? parsedUnlocks : [];
+  const credits = Math.max(0, Number(row.credits) || 0);
+  const usedCredits = Math.max(0, Number(row.used_credits) || 0, unlockedOrderIds.length);
+  const totalGrantedCredits = Math.max(0, Number(row.total_granted_credits) || 0, credits + usedCredits);
   return {
     accountKey: String(row.account_key),
     name: row.name || "",
@@ -82,16 +88,46 @@ function rowToAccount(row) {
     telegramVerifiedAt: row.telegram_verified_at || "",
     pinSalt: row.pin_salt || "",
     pinHash: row.pin_hash || "",
-    credits: Math.max(0, Number(row.credits) || 0),
-    unlockedOrderIds: Array.isArray(parseJsonValue(row.unlocked_order_ids, []))
-      ? parseJsonValue(row.unlocked_order_ids, [])
-      : [],
+    credits,
+    usedCredits,
+    totalGrantedCredits,
+    unlockedOrderIds,
     lastNote: row.last_note || "",
     lastSeenAt: row.last_seen_at || "",
     lastLoginAt: row.last_login_at || "",
     createdAt: row.created_at || "",
     updatedAt: row.updated_at || ""
   };
+}
+
+function rowToCreditLedgerEntry(row) {
+  if (!row || !row.id) return null;
+  return {
+    id: String(row.id),
+    accountKey: String(row.account_key || ""),
+    eventType: row.event_type || "grant",
+    delta: Math.round(Number(row.delta) || 0),
+    balanceAfter: Math.max(0, Math.round(Number(row.balance_after) || 0)),
+    usedAfter: Math.max(0, Math.round(Number(row.used_after) || 0)),
+    orderId: row.order_id || "",
+    source: row.source || "",
+    note: row.note || "",
+    actor: row.actor || "",
+    createdAt: row.created_at || ""
+  };
+}
+
+function estimateOrderPurchasedCredits(ord) {
+  if (!ord || ord.paymentStatus !== "PAID") return 0;
+  const planId = String(ord?.payment?.planId || "").trim().toLowerCase();
+  const creditMatch = planId.match(/^credit-(\d+)$/);
+  if (creditMatch && Number(creditMatch[1]) > 0) return Number(creditMatch[1]);
+  if (planId === "vip") return 2;
+  if (planId === "standard") return 1;
+  const usd = Number(ord?.payment?.amountUsd || 0);
+  if (usd >= 5) return 10;
+  if (usd > 0) return 1;
+  return 0;
 }
 
 function rowToOrder(row) {
@@ -187,13 +223,59 @@ function rowToWebhookLog(row) {
   };
 }
 
+async function insertCreditLedgerRow(client, entry) {
+  const id = String(entry.id || `cr_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`);
+  const row = {
+    id,
+    accountKey: normalizeAccountKey(entry.accountKey),
+    eventType: String(entry.eventType || "grant"),
+    delta: Math.round(Number(entry.delta) || 0),
+    balanceAfter: Math.max(0, Math.round(Number(entry.balanceAfter) || 0)),
+    usedAfter: Math.max(0, Math.round(Number(entry.usedAfter) || 0)),
+    orderId: String(entry.orderId || "").trim(),
+    source: String(entry.source || "").trim(),
+    note: String(entry.note || "").trim(),
+    actor: String(entry.actor || "").trim(),
+    createdAt: entry.createdAt || new Date().toISOString()
+  };
+  await client.query(
+    `INSERT INTO credit_ledger (
+      id, account_key, event_type, delta, balance_after, used_after,
+      order_id, source, note, actor, created_at
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [
+      row.id,
+      row.accountKey,
+      row.eventType,
+      row.delta,
+      row.balanceAfter,
+      row.usedAfter,
+      row.orderId,
+      row.source,
+      row.note,
+      row.actor,
+      row.createdAt
+    ]
+  );
+  return row;
+}
+
 async function upsertAccountRow(client, acc) {
+  const unlockedArr = Array.isArray(acc.unlockedOrderIds) ? acc.unlockedOrderIds : [];
+  const nextCredits = Math.max(0, Math.round(Number(acc.credits) || 0));
+  const nextUsedCredits = Math.max(0, Math.round(Number(acc.usedCredits) || 0), unlockedArr.length);
+  const nextTotalGrantedCredits = Math.max(
+    0,
+    Math.round(Number(acc.totalGrantedCredits) || 0),
+    nextCredits + nextUsedCredits
+  );
   await client.query(
     `INSERT INTO accounts (
       account_key, name, telegram, telegram_username, telegram_link, telegram_id,
       telegram_verified, telegram_verified_at, pin_salt, pin_hash, credits,
-      unlocked_order_ids, last_note, last_seen_at, last_login_at, created_at, updated_at
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17)
+      unlocked_order_ids, last_note, last_seen_at, last_login_at, created_at, updated_at,
+      used_credits, total_granted_credits
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19)
     ON CONFLICT (account_key) DO UPDATE SET
       name = EXCLUDED.name,
       telegram = EXCLUDED.telegram,
@@ -209,7 +291,9 @@ async function upsertAccountRow(client, acc) {
       last_note = EXCLUDED.last_note,
       last_seen_at = EXCLUDED.last_seen_at,
       last_login_at = EXCLUDED.last_login_at,
-      updated_at = EXCLUDED.updated_at`,
+      updated_at = EXCLUDED.updated_at,
+      used_credits = EXCLUDED.used_credits,
+      total_granted_credits = EXCLUDED.total_granted_credits`,
     [
       acc.accountKey,
       acc.name || "",
@@ -221,13 +305,15 @@ async function upsertAccountRow(client, acc) {
       acc.telegramVerifiedAt || "",
       acc.pinSalt || "",
       acc.pinHash || "",
-      Math.max(0, Math.round(Number(acc.credits) || 0)),
-      JSON.stringify(Array.isArray(acc.unlockedOrderIds) ? acc.unlockedOrderIds : []),
+      nextCredits,
+      JSON.stringify(unlockedArr),
       acc.lastNote || "",
       acc.lastSeenAt || "",
       acc.lastLoginAt || "",
       acc.createdAt || new Date().toISOString(),
-      acc.updatedAt || new Date().toISOString()
+      acc.updatedAt || new Date().toISOString(),
+      nextUsedCredits,
+      nextTotalGrantedCredits
     ]
   );
 }
@@ -314,7 +400,7 @@ class OrderStore {
     await this._pool.query("DELETE FROM auth_sessions WHERE expires_at_ms <= $1", [nowMs]);
     await this._pool.query("DELETE FROM telegram_connects WHERE expires_at_ms <= $1", [nowMs]);
 
-    const [metaRes, accRes, ordRes, sessRes, authSessRes, tgRes, histRes, logRes] = await Promise.all([
+    const [metaRes, accRes, ordRes, sessRes, authSessRes, tgRes, histRes, logRes, ledgerRes] = await Promise.all([
       this._pool.query("SELECT key, value FROM app_meta"),
       this._pool.query("SELECT * FROM accounts"),
       this._pool.query("SELECT * FROM orders"),
@@ -322,7 +408,8 @@ class OrderStore {
       this._pool.query("SELECT * FROM auth_sessions WHERE expires_at_ms > $1", [nowMs]),
       this._pool.query("SELECT * FROM telegram_connects WHERE expires_at_ms > $1", [nowMs]),
       this._pool.query("SELECT * FROM work_history ORDER BY updated_at DESC, created_at DESC"),
-      this._pool.query("SELECT * FROM webhook_logs ORDER BY created_at DESC, timestamp DESC LIMIT 30")
+      this._pool.query("SELECT * FROM webhook_logs ORDER BY created_at DESC, timestamp DESC LIMIT 30"),
+      this._pool.query("SELECT * FROM credit_ledger ORDER BY created_at DESC LIMIT 1000").catch(() => ({ rows: [] }))
     ]);
 
     const nextCache = createEmptyCache();
@@ -345,6 +432,11 @@ class OrderStore {
     for (const row of accRes.rows || []) {
       const acc = rowToAccount(row);
       if (acc) nextCache.accounts[acc.accountKey] = acc;
+    }
+
+    for (const row of ledgerRes.rows || []) {
+      const entry = rowToCreditLedgerEntry(row);
+      if (entry) nextCache.creditLedger.push(entry);
     }
 
     for (const row of ordRes.rows || []) {
@@ -471,36 +563,131 @@ class OrderStore {
     return acc ? Math.max(0, Number(acc.credits) || 0) : 0;
   }
 
+  listCreditLedger({ phone = "", limit = 150 } = {}) {
+    const data = this._ensureCache();
+    const key = normalizeAccountKey(phone);
+    const cap = Math.max(1, Math.min(500, Math.round(Number(limit) || 150)));
+    const rows = Array.isArray(data.creditLedger) ? data.creditLedger : [];
+    const filtered = key ? rows.filter((r) => normalizeAccountKey(r?.accountKey) === key) : rows;
+    return filtered.slice(0, cap);
+  }
+
   async grantCredits(accountId, deltaOrAbsolute, opts = {}) {
     const key = normalizeAccountKey(accountId);
     if (!key) throw new Error("phone or accountId is required");
+    const cleanOrderId = String(opts.orderId || "").trim();
+    const allowDuplicateOrderGrant = Boolean(opts.allowDuplicateOrderGrant);
     return this._enqueue(async () => {
       const data = this._ensureCache();
+      let ledgerEntry = null;
+      let updatedOrder = null;
       const updatedAcc = await this._withTransaction(async (client) => {
+        if (cleanOrderId && !allowDuplicateOrderGrant) {
+          const ordRes = await client.query("SELECT * FROM orders WHERE order_id = $1 FOR UPDATE", [cleanOrderId]);
+          const ordRow = ordRes.rows && ordRes.rows[0] ? rowToOrder(ordRes.rows[0]) : data.orders[cleanOrderId] || null;
+          if (ordRow && ordRow.paymentStatus === "REJECTED") {
+            const err = new Error(`Order ${cleanOrderId} ត្រូវបានបដិសេធ (REJECTED) — សូមបញ្ជាក់ពិសេសមុនផ្ដល់ Credit។`);
+            err.statusCode = 409;
+            err.code = "ORDER_REJECTED";
+            throw err;
+          }
+          if (ordRow && ordRow.creditGranted) {
+            const prevAmt = Math.max(0, Number(ordRow.creditGrantedAmount) || 0);
+            const err = new Error(
+              `Order ${cleanOrderId} បានផ្ដល់ +${prevAmt || "?"} Credit រួចហើយ (${ordRow.creditGrantedToPhone || "-"}) — កុំចុចផ្ដល់ម្ដងទៀតដើម្បីការពារការលើស Credit។`
+            );
+            err.statusCode = 409;
+            err.code = "ORDER_ALREADY_CREDITED";
+            throw err;
+          }
+          const dupLedger = (Array.isArray(data.creditLedger) ? data.creditLedger : []).find(
+            (r) => r && String(r.orderId || "") === cleanOrderId && Number(r.delta) > 0
+          );
+          if (dupLedger) {
+            const err = new Error(
+              `Order ${cleanOrderId} មានប្រវត្តិផ្ដល់ +${dupLedger.delta} Credit រួចហើយជូន ${dupLedger.accountKey}។`
+            );
+            err.statusCode = 409;
+            err.code = "ORDER_ALREADY_CREDITED";
+            throw err;
+          }
+        }
+
         const res = await client.query("SELECT * FROM accounts WHERE account_key = $1 FOR UPDATE", [key]);
         const rowAcc = res.rows && res.rows[0] ? rowToAccount(res.rows[0]) : null;
         const existing = rowAcc || data.accounts[key] || {
           accountKey: key,
           credits: 0,
+          usedCredits: 0,
+          totalGrantedCredits: 0,
           unlockedOrderIds: [],
           createdAt: new Date().toISOString()
         };
         const numericVal = Number(deltaOrAbsolute) || 0;
+        const prevCredits = Math.max(0, Number(existing.credits) || 0);
+        const prevUsedCredits = Math.max(
+          0,
+          Number(existing.usedCredits) || 0,
+          Array.isArray(existing.unlockedOrderIds) ? existing.unlockedOrderIds.length : 0
+        );
         const nextCredits = opts.absolute
           ? Math.max(0, Math.round(numericVal))
-          : Math.max(0, Math.round((Number(existing.credits) || 0) + numericVal));
+          : Math.max(0, Math.round(prevCredits + numericVal));
+        const actualDelta = nextCredits - prevCredits;
+        const nowIso = new Date().toISOString();
 
         const next = {
           ...existing,
           accountKey: key,
           credits: nextCredits,
+          usedCredits: prevUsedCredits,
+          totalGrantedCredits: nextCredits + prevUsedCredits,
           lastNote: opts.note ? String(opts.note) : existing.lastNote || "",
-          updatedAt: new Date().toISOString()
+          updatedAt: nowIso
         };
         await upsertAccountRow(client, next);
+
+        if (actualDelta !== 0 || opts.forceLedger) {
+          ledgerEntry = await insertCreditLedgerRow(client, {
+            accountKey: key,
+            eventType: opts.absolute ? "set" : "grant",
+            delta: actualDelta,
+            balanceAfter: nextCredits,
+            usedAfter: prevUsedCredits,
+            orderId: cleanOrderId,
+            source: opts.source || (cleanOrderId ? "order-credit" : opts.absolute ? "admin-set" : "admin-grant"),
+            note: opts.note || "",
+            actor: opts.actor || "admin-panel",
+            createdAt: nowIso
+          });
+        }
+
+        if (cleanOrderId && actualDelta > 0) {
+          const ordRes = await client.query("SELECT * FROM orders WHERE order_id = $1 FOR UPDATE", [cleanOrderId]);
+          const ordRow = ordRes.rows && ordRes.rows[0] ? rowToOrder(ordRes.rows[0]) : data.orders[cleanOrderId] || null;
+          if (ordRow) {
+            updatedOrder = {
+              ...ordRow,
+              creditGranted: true,
+              creditGrantedAmount: Math.max(0, Number(ordRow.creditGrantedAmount) || 0) + actualDelta,
+              creditGrantedToPhone: key,
+              creditGrantedAt: nowIso,
+              updatedAt: nowIso
+            };
+            await upsertOrderRow(client, updatedOrder);
+          }
+        }
         return next;
       });
       data.accounts[key] = updatedAcc;
+      if (updatedOrder) {
+        data.orders[cleanOrderId] = updatedOrder;
+      }
+      if (ledgerEntry) {
+        if (!Array.isArray(data.creditLedger)) data.creditLedger = [];
+        data.creditLedger.unshift(ledgerEntry);
+        data.creditLedger = data.creditLedger.slice(0, 1000);
+      }
       return updatedAcc;
     });
   }
@@ -713,7 +900,10 @@ class OrderStore {
           telegramLink: "",
           telegramVerified: false,
           credits: 0,
+          usedCredits: 0,
+          totalGrantedCredits: 0,
           paidOrdersCount: 0,
+          purchasedCreditsEstimated: 0,
           totalOrders: 0,
           isPaid: false,
           isOnline: false,
@@ -747,6 +937,16 @@ class OrderStore {
       entry.telegramLink = tg.telegramLink || entry.telegramLink;
       entry.telegramVerified = Boolean(acc.telegramVerified) || entry.telegramVerified;
       entry.credits = Math.max(0, Number(acc.credits) || 0);
+      entry.usedCredits = Math.max(
+        0,
+        Number(acc.usedCredits) || 0,
+        Array.isArray(acc.unlockedOrderIds) ? acc.unlockedOrderIds.length : 0
+      );
+      entry.totalGrantedCredits = Math.max(
+        0,
+        Number(acc.totalGrantedCredits) || 0,
+        entry.credits + entry.usedCredits
+      );
       entry.lastNote = acc.lastNote || entry.lastNote;
       entry.lastSeenAt = pickLaterIso(entry.lastSeenAt, acc.lastSeenAt || acc.updatedAt || acc.createdAt || "");
     }
@@ -769,6 +969,7 @@ class OrderStore {
       if (ord.paymentStatus === "PAID") {
         entry.paidOrdersCount += 1;
         entry.isPaid = true;
+        entry.purchasedCreditsEstimated += estimateOrderPurchasedCredits(ord);
       }
       entry.lastSeenAt = pickLaterIso(entry.lastSeenAt, ord.updatedAt || ord.createdAt || "");
     }
@@ -796,20 +997,39 @@ class OrderStore {
 
     const users = Array.from(userMap.values())
       .map((u) => {
-        const isFreeUser = !u.isPaid && u.credits === 0;
+        const usedCredits = Math.max(0, Number(u.usedCredits) || 0);
+        const totalCredits = u.credits + usedCredits;
+        const purchasedCreditsEstimated = Math.max(0, Number(u.purchasedCreditsEstimated) || 0);
+        const unpurchasedCredits = Math.max(0, totalCredits - purchasedCreditsEstimated);
+        const isExhausted = usedCredits > 0 && u.credits === 0;
+        const isFreeUser = !u.isPaid && u.credits === 0 && usedCredits === 0;
         const tg = normalizeTelegramContact({
           username: u.telegramUsername || "",
           link: u.telegramLink || "",
           fallbackRaw: u.telegram || ""
         });
+        let tierLabel = "ប្រើឥតគិតថ្លៃ (Free)";
+        if (isExhausted) {
+          tierLabel = u.isPaid ? "ប្រើអស់ Credit (KHQR)" : "ប្រើអស់ Credit (គ្មាន KHQR)";
+        } else if (u.isPaid) {
+          tierLabel = "បានទូទាត់ KHQR";
+        } else if (u.credits > 0) {
+          tierLabel = "មាន Credit (អត់ទាន់មាន Order PAID)";
+        }
         return {
           ...u,
+          usedCredits,
+          totalCredits,
+          purchasedCreditsEstimated,
+          unpurchasedCredits,
+          hasUnpurchasedCredits: unpurchasedCredits > 0,
+          isExhausted,
           name: u.name || (u.isGuestSession ? "អ្នកទស្សនា (Guest)" : u.phone),
           telegram: tg.telegramUsername || u.telegram || "",
           telegramUsername: tg.telegramUsername || u.telegramUsername || "",
           telegramLink: tg.telegramLink || u.telegramLink || "",
           isFreeUser,
-          tierLabel: u.isPaid ? "បានទូទាត់ KHQR" : u.credits > 0 ? "មាន Credit" : "ប្រើឥតគិតថ្លៃ (Free)"
+          tierLabel
         };
       })
       .sort((a, b) => {
@@ -818,13 +1038,20 @@ class OrderStore {
       });
 
     const freeStats = this.getFreeDownloadStats();
+    const totalCredits = users.reduce((sum, u) => sum + u.credits, 0);
+    const totalUsedCredits = users.reduce((sum, u) => sum + u.usedCredits, 0);
     const stats = {
       totalUsers: users.length,
       onlineUsersCount: users.filter((u) => u.isOnline).length,
       onlineFreeUsersCount: users.filter((u) => u.isOnline && u.isFreeUser).length,
       totalFreeUsersCount: users.filter((u) => u.isFreeUser).length,
       paidOrCreditUsersCount: users.filter((u) => !u.isFreeUser).length,
-      totalCredits: users.reduce((sum, u) => sum + u.credits, 0),
+      exhaustedUsersCount: users.filter((u) => u.isExhausted).length,
+      unpurchasedCreditUsersCount: users.filter((u) => u.hasUnpurchasedCredits).length,
+      totalUnpurchasedCredits: users.reduce((sum, u) => sum + u.unpurchasedCredits, 0),
+      totalCredits,
+      totalUsedCredits,
+      totalAllCredits: totalCredits + totalUsedCredits,
       totalOrders: orders.length,
       paidOrdersCount: orders.filter((o) => o && o.paymentStatus === "PAID").length,
       totalFreeDownloads: freeStats.totalFreeDownloads,
@@ -841,6 +1068,8 @@ class OrderStore {
       if (filter === "online-free" && !(u.isOnline && u.isFreeUser)) return false;
       if (filter === "free" && !u.isFreeUser) return false;
       if (filter === "paid" && u.isFreeUser) return false;
+      if (filter === "exhausted" && !u.isExhausted) return false;
+      if (filter === "unpurchased" && !u.hasUnpurchasedCredits) return false;
       if (!q) return true;
       return (
         String(u.name || "").toLowerCase().includes(q) ||
@@ -947,25 +1176,48 @@ class OrderStore {
           };
         }
 
+        const prevUsed = Math.max(
+          0,
+          Number(existing.usedCredits) || 0,
+          unlockedSet.size
+        );
         if (cleanOrderId) {
           unlockedSet.add(cleanOrderId);
         }
         const nextCredits = currentCredits - needed;
+        const nextUsedCredits = prevUsed + needed;
+        const nowIso = new Date().toISOString();
         const updatedAcc = {
           ...existing,
           accountKey: key,
           credits: nextCredits,
+          usedCredits: nextUsedCredits,
+          totalGrantedCredits: nextCredits + nextUsedCredits,
           unlockedOrderIds: Array.from(unlockedSet).slice(-100),
-          updatedAt: new Date().toISOString()
+          updatedAt: nowIso
         };
         await upsertAccountRow(client, updatedAcc);
+        const ledgerEntry = await insertCreditLedgerRow(client, {
+          accountKey: key,
+          eventType: "use",
+          delta: -needed,
+          balanceAfter: nextCredits,
+          usedAfter: nextUsedCredits,
+          orderId: cleanOrderId,
+          source: "export",
+          note: cleanOrderId ? `ប្រើប្រាស់ពេលទាញយក (${cleanOrderId})` : "ប្រើប្រាស់ពេលទាញយក",
+          actor: "user",
+          createdAt: nowIso
+        });
         return {
           account: updatedAcc,
+          ledgerEntry,
           result: {
             ok: true,
             unlocked: true,
             alreadyUnlocked: false,
             credits: nextCredits,
+            usedCredits: nextUsedCredits,
             deducted: needed
           }
         };
@@ -973,6 +1225,11 @@ class OrderStore {
 
       if (txOut.result.ok && txOut.account) {
         data.accounts[key] = txOut.account;
+      }
+      if (txOut.result.ok && txOut.ledgerEntry) {
+        if (!Array.isArray(data.creditLedger)) data.creditLedger = [];
+        data.creditLedger.unshift(txOut.ledgerEntry);
+        data.creditLedger = data.creditLedger.slice(0, 1000);
       }
       return txOut.result;
     });

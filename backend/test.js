@@ -15,12 +15,13 @@ function createMockPgPool() {
     auth_sessions: new Map(),
     telegram_connects: new Map(),
     work_history: [],
-    webhook_logs: []
+    webhook_logs: [],
+    credit_ledger: []
   };
 
   const execSql = async (rawSql, params = []) => {
     const compact = String(rawSql || "").replace(/--[^\r\n]*/g, "").trim().replace(/\s+/g, " ");
-    if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(compact) || /^CREATE\s+(TABLE|INDEX)/i.test(compact)) {
+    if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(compact) || /^(CREATE\s+(TABLE|INDEX)|ALTER\s+TABLE)/i.test(compact)) {
       return { rows: [], rowCount: 0 };
     }
     if (/^SELECT key, value FROM app_meta$/i.test(compact)) {
@@ -64,12 +65,37 @@ function createMockPgPool() {
         last_seen_at: params[13],
         last_login_at: params[14],
         created_at: tables.accounts.get(params[0])?.created_at || params[15],
-        updated_at: params[16]
+        updated_at: params[16],
+        used_credits: Number(params[17]) || 0,
+        total_granted_credits: Number(params[18]) || 0
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT \* FROM credit_ledger/i.test(compact)) {
+      return { rows: [...tables.credit_ledger], rowCount: tables.credit_ledger.length };
+    }
+    if (/^INSERT INTO credit_ledger /i.test(compact)) {
+      tables.credit_ledger.unshift({
+        id: params[0],
+        account_key: params[1],
+        event_type: params[2],
+        delta: Number(params[3]) || 0,
+        balance_after: Number(params[4]) || 0,
+        used_after: Number(params[5]) || 0,
+        order_id: params[6],
+        source: params[7],
+        note: params[8],
+        actor: params[9],
+        created_at: params[10]
       });
       return { rows: [], rowCount: 1 };
     }
     if (/^SELECT \* FROM orders$/i.test(compact)) {
       return { rows: Array.from(tables.orders.values()), rowCount: tables.orders.size };
+    }
+    if (/^SELECT \* FROM orders WHERE order_id = \$1/i.test(compact)) {
+      const row = tables.orders.get(params[0]);
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
     if (/^INSERT INTO orders /i.test(compact)) {
       tables.orders.set(params[0], {
@@ -274,6 +300,51 @@ async function runTests() {
         headers: { "X-Admin-Secret": "admin-secret-test" }
       }).then((r) => r.json());
       assert.strictEqual(ovAfterCredit.stats.pendingReceiptCount, 0);
+
+      // 4d. Duplicate order grant protection, exhausted credit totals, and ledger endpoint
+      const dupGrant = await fetch(`${baseUrl}/api/credits/grant`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({
+          phone: "0972002227",
+          delta: 1,
+          orderId: "LBW-RECEIPT-ADMIN-1",
+          note: "First time order grant"
+        })
+      });
+      assert.strictEqual(dupGrant.status, 200);
+
+      const dupBlocked = await fetch(`${baseUrl}/api/credits/grant`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({
+          phone: "0972002227",
+          delta: 1,
+          orderId: "LBW-RECEIPT-ADMIN-1",
+          note: "Accidental duplicate grant"
+        })
+      });
+      assert.strictEqual(dupBlocked.status, 409, "Second grant on same orderId must return 409 conflict");
+      const dupBlockedBody = await dupBlocked.json();
+      assert.strictEqual(dupBlockedBody.code, "ORDER_ALREADY_CREDITED");
+
+      // Exhaust a user's credits to verify 0-remaining users still sum into used & total all-time
+      await store.grantCredits("098691689", 1, { absolute: true, note: "Test exhausted user" });
+      await store.useCredits("098691689", 1, "EXPORT-EXHAUST-1");
+      const ledgerResp = await fetch(`${baseUrl}/api/admin/credits/history?phone=098691689`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(ledgerResp.ok, true);
+      assert.strictEqual(ledgerResp.summaryUser.credits, 0);
+      assert.strictEqual(ledgerResp.summaryUser.usedCredits, 1);
+      assert.strictEqual(ledgerResp.summaryUser.totalCredits, 1);
+      assert.strictEqual(ledgerResp.summaryUser.isExhausted, true);
+      assert.ok(ledgerResp.ledger.length >= 2, "Ledger should include grant and export use entries");
+      assert.strictEqual(
+        ledgerResp.stats.totalAllCredits,
+        ledgerResp.stats.totalCredits + ledgerResp.stats.totalUsedCredits
+      );
+      assert.ok(ledgerResp.stats.exhaustedUsersCount >= 1);
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check

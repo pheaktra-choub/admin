@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   pin_salt TEXT NOT NULL DEFAULT '',
   pin_hash TEXT NOT NULL DEFAULT '',
   credits INTEGER NOT NULL DEFAULT 0,
+  used_credits INTEGER NOT NULL DEFAULT 0,
+  total_granted_credits INTEGER NOT NULL DEFAULT 0,
   unlocked_order_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   last_note TEXT NOT NULL DEFAULT '',
   last_seen_at TEXT NOT NULL DEFAULT '',
@@ -26,6 +28,9 @@ CREATE TABLE IF NOT EXISTS accounts (
   created_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT ''
 );
+
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS used_credits INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS total_granted_credits INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS orders (
   order_id TEXT PRIMARY KEY,
@@ -110,3 +115,20 @@ CREATE TABLE IF NOT EXISTS webhook_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_created_at ON webhook_logs (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id TEXT PRIMARY KEY,
+  account_key TEXT NOT NULL,
+  event_type TEXT NOT NULL DEFAULT 'grant',
+  delta INTEGER NOT NULL DEFAULT 0,
+  balance_after INTEGER NOT NULL DEFAULT 0,
+  used_after INTEGER NOT NULL DEFAULT 0,
+  order_id TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_account_created ON credit_ledger (account_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_order_id ON credit_ledger (order_id);
