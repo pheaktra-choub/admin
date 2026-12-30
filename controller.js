@@ -655,6 +655,29 @@ function createAdminController({
     };
   }
 
+  async function clearAccountCredits(body = {}) {
+    const phone = String(body.phone || body.accountId || "").trim();
+    if (!phone) {
+      const err = new Error("phone is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    return store.clearAccountCredits(phone, {
+      note: body.note,
+      actor: body.actor || "admin-panel"
+    });
+  }
+
+  async function deleteAdminUser(body = {}) {
+    const targetId = String(body.accountId || body.phone || body.id || "").trim();
+    if (!targetId) {
+      const err = new Error("accountId or phone is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    return store.deleteAccount(targetId);
+  }
+
   function getUserCreditHistory(phone = "", limit = 150) {
     const cleanPhone = String(phone || "").trim();
     const summary = store.getAdminUsersSummary();
@@ -1418,6 +1441,14 @@ function createAdminController({
       const out = await grantAccountCredits(body);
       return { statusCode: 200, body: { ok: true, action, ...out } };
     }
+    if (action === "clear_credit") {
+      const out = await clearAccountCredits(body);
+      return { statusCode: 200, body: { ok: true, action, ...out } };
+    }
+    if (action === "delete_account") {
+      const out = await deleteAdminUser(body);
+      return { statusCode: 200, body: { ok: true, action, ...out } };
+    }
     if (action === "confirm_order") {
       const out = await confirmKhqrOrder(body);
       return { statusCode: 200, body: { ok: true, action, ...out } };
@@ -1866,6 +1897,8 @@ function createAdminController({
     getUserCreditHistory,
     getFreeDownloadStats,
     grantAccountCredits,
+    clearAccountCredits,
+    deleteAdminUser,
     notifyPaidConfirmation,
     confirmKhqrOrder,
     getBotInfo,

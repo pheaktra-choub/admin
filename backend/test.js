@@ -47,6 +47,10 @@ function createMockPgPool() {
       const row = tables.accounts.get(params[0]);
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
+    if (/^DELETE FROM accounts WHERE account_key = \$1$/i.test(compact)) {
+      const had = tables.accounts.delete(params[0]);
+      return { rows: [], rowCount: had ? 1 : 0 };
+    }
     if (/^INSERT INTO accounts /i.test(compact)) {
       tables.accounts.set(params[0], {
         account_key: params[0],
@@ -90,6 +94,18 @@ function createMockPgPool() {
       });
       return { rows: [], rowCount: 1 };
     }
+    if (/^DELETE FROM credit_ledger WHERE account_key = \$1$/i.test(compact)) {
+      const before = tables.credit_ledger.length;
+      tables.credit_ledger = tables.credit_ledger.filter((r) => r.account_key !== params[0]);
+      return { rows: [], rowCount: before - tables.credit_ledger.length };
+    }
+    if (/^SELECT \* FROM orders WHERE customer_phone = \$1 OR unlocked_by_phone = \$1$/i.test(compact)) {
+      const needle = params[0];
+      const rows = Array.from(tables.orders.values()).filter(
+        (r) => r.customer_phone === needle || r.unlocked_by_phone === needle
+      );
+      return { rows, rowCount: rows.length };
+    }
     if (/^SELECT \* FROM orders$/i.test(compact)) {
       return { rows: Array.from(tables.orders.values()), rowCount: tables.orders.size };
     }
@@ -114,6 +130,26 @@ function createMockPgPool() {
     }
     if (/^SELECT \* FROM presence_sessions$/i.test(compact)) {
       return { rows: Array.from(tables.presence_sessions.values()), rowCount: tables.presence_sessions.size };
+    }
+    if (/^UPDATE presence_sessions SET credits = \$2 WHERE phone = \$1$/i.test(compact)) {
+      for (const s of tables.presence_sessions.values()) {
+        if (s.phone === params[0]) s.credits = Number(params[1]) || 0;
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^DELETE FROM presence_sessions WHERE phone = \$1$/i.test(compact)) {
+      for (const [sid, s] of tables.presence_sessions.entries()) {
+        if (s.phone === params[0]) tables.presence_sessions.delete(sid);
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^DELETE FROM presence_sessions WHERE session_id = \$1$/i.test(compact)) {
+      tables.presence_sessions.delete(params[0]);
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^DELETE FROM work_history WHERE user_id = \$1$/i.test(compact)) {
+      tables.work_history = tables.work_history.filter((r) => r.user_id !== params[0]);
+      return { rows: [], rowCount: 0 };
     }
     if (/^DELETE FROM (auth_sessions|telegram_connects)/i.test(compact)) {
       return { rows: [], rowCount: 0 };
@@ -345,6 +381,41 @@ async function runTests() {
         ledgerResp.stats.totalCredits + ledgerResp.stats.totalUsedCredits
       );
       assert.ok(ledgerResp.stats.exhaustedUsersCount >= 1);
+
+      // 4e. Clear credit (/api/credits/clear) & Delete account (/api/admin/users/delete)
+      await store.grantCredits("077111222", 7, { absolute: true, note: "Seed to clear & delete" });
+      await store.upsertOrder("LBW-DEL-ACCT-1", {
+        gateMode: "payment",
+        paymentStatus: "REJECTED",
+        customer: { name: "Delete Me", phone: "077111222" },
+        payment: { planId: "credit-1", planName: "១ Credit", amountUsd: 1, amountKhr: 4000 }
+      });
+
+      const clearResp = await fetch(`${baseUrl}/api/credits/clear`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ phone: "077111222" })
+      }).then((r) => r.json());
+      assert.strictEqual(clearResp.ok, true);
+      assert.strictEqual(clearResp.previousCredits, 7);
+      assert.strictEqual(clearResp.credits, 0);
+      assert.strictEqual(store.getCredits("077111222"), 0);
+
+      const delResp = await fetch(`${baseUrl}/api/admin/users/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ accountId: "077111222" })
+      }).then((r) => r.json());
+      assert.strictEqual(delResp.ok, true);
+      assert.strictEqual(delResp.deleted, true);
+      assert.strictEqual(pgPool.tables.accounts.has("077111222"), false, "Deleted account row must be removed from PG accounts table");
+      assert.strictEqual(store.getCredits("077111222"), 0, "Deleted account cache must be cleared");
+      const postDelSummary = store.getAdminUsersSummary();
+      assert.ok(
+        !postDelSummary.users.some((u) => u.phone === "077111222"),
+        "Deleted user must not respawn in getAdminUsersSummary from old orders"
+      );
+      assert.ok(store.getOrder("LBW-DEL-ACCT-1"), "Financial order log must still be preserved");
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check

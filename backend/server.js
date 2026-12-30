@@ -57,6 +57,7 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin/overview": ["GET", "POST"],
   "/api/admin/orders/receipt": ["GET", "POST"],
   "/api/admin/users": ["GET", "POST"],
+  "/api/admin/users/delete": ["POST"],
   "/api/admin/credits/history": ["GET", "POST"],
   "/api/admin/downloads/free-stats": ["GET", "POST"],
   "/api/admin/settings": ["GET", "POST"],
@@ -67,7 +68,8 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin/telegram/check-url": ["POST"],
   "/api/admin/telegram/dispatch": ["POST"],
   "/api/khqr/confirm": ["POST"],
-  "/api/credits/grant": ["POST"]
+  "/api/credits/grant": ["POST"],
+  "/api/credits/clear": ["POST"]
 });
 
 function sendJson(res, statusCode, payload, corsOrigin = "*", extraHeaders = {}) {
@@ -291,7 +293,7 @@ function createAdminServer(options = {}) {
       const ext = path.extname(filePath).toLowerCase();
       res.writeHead(200, {
         "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-        "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=3600"
+        "Cache-Control": [".html", ".js", ".css"].includes(ext) ? "no-cache" : "public, max-age=3600"
       });
       fs.createReadStream(filePath).pipe(res);
     };
@@ -552,6 +554,22 @@ function createAdminServer(options = {}) {
         if (!requireAdmin(req, res, config, corsOrigin)) return;
         const body = await parseJsonBody(req);
         const out = await adminController.grantAccountCredits(body);
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/credits/clear") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = await parseJsonBody(req);
+        const out = await adminController.clearAccountCredits(body);
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/admin/users/delete") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = await parseJsonBody(req);
+        const out = await adminController.deleteAdminUser(body);
         sendJson(res, 200, { ok: true, ...out }, corsOrigin);
         return;
       }

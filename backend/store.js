@@ -650,7 +650,7 @@ class OrderStore {
         if (actualDelta !== 0 || opts.forceLedger) {
           ledgerEntry = await insertCreditLedgerRow(client, {
             accountKey: key,
-            eventType: opts.absolute ? "set" : "grant",
+            eventType: opts.eventType || (opts.absolute ? "set" : "grant"),
             delta: actualDelta,
             balanceAfter: nextCredits,
             usedAfter: prevUsedCredits,
@@ -661,6 +661,8 @@ class OrderStore {
             createdAt: nowIso
           });
         }
+
+        await client.query("UPDATE presence_sessions SET credits = $2 WHERE phone = $1", [key, nextCredits]).catch(() => {});
 
         if (cleanOrderId && actualDelta > 0) {
           const ordRes = await client.query("SELECT * FROM orders WHERE order_id = $1 FOR UPDATE", [cleanOrderId]);
@@ -680,6 +682,13 @@ class OrderStore {
         return next;
       });
       data.accounts[key] = updatedAcc;
+      if (data.sessions) {
+        for (const s of Object.values(data.sessions)) {
+          if (s && normalizeAccountKey(s.phone) === key) {
+            s.credits = updatedAcc.credits;
+          }
+        }
+      }
       if (updatedOrder) {
         data.orders[cleanOrderId] = updatedOrder;
       }
@@ -689,6 +698,131 @@ class OrderStore {
         data.creditLedger = data.creditLedger.slice(0, 1000);
       }
       return updatedAcc;
+    });
+  }
+
+  async clearAccountCredits(accountId, opts = {}) {
+    const key = normalizeAccountKey(accountId);
+    if (!key) {
+      const err = new Error("phone or accountId is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    const data = this._ensureCache();
+    const existing = (data.accounts && data.accounts[key]) || null;
+    if (!existing) {
+      const err = new Error("Account not found");
+      err.statusCode = 404;
+      throw err;
+    }
+    const previousCredits = Math.max(0, Number(existing.credits) || 0);
+    const updatedAcc = await this.grantCredits(key, 0, {
+      absolute: true,
+      eventType: "clear",
+      source: "admin-clear",
+      note: opts.note || `លុប Credit ពី Admin (ពី ${previousCredits} -> 0)`,
+      actor: opts.actor || "admin-panel",
+      forceLedger: true
+    });
+    return {
+      accountKey: key,
+      previousCredits,
+      credits: updatedAcc.credits,
+      usedCredits: updatedAcc.usedCredits
+    };
+  }
+
+  async deleteAccount(targetId) {
+    const raw = String(targetId || "").trim();
+    if (!raw) {
+      const err = new Error("accountId or sessionId is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    return this._enqueue(async () => {
+      const data = this._ensureCache();
+      if (raw.startsWith("session:")) {
+        const sid = raw.slice("session:".length).trim();
+        if (!sid) {
+          const err = new Error("Invalid guest session id");
+          err.statusCode = 400;
+          throw err;
+        }
+        await this._withTransaction(async (client) => {
+          await client.query("DELETE FROM presence_sessions WHERE session_id = $1", [sid]);
+        });
+        if (data.sessions) delete data.sessions[sid];
+        return { deleted: true, kind: "guest_session", id: raw, sessionId: sid };
+      }
+
+      const key = normalizeAccountKey(raw);
+      if (!key) {
+        const err = new Error("phone or accountId is required");
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedOrders = [];
+
+      await this._withTransaction(async (client) => {
+        const ordRes = await client.query(
+          "SELECT * FROM orders WHERE customer_phone = $1 OR unlocked_by_phone = $1",
+          [key]
+        );
+        const matchedOrders = new Map();
+        for (const r of ordRes.rows || []) {
+          const ord = rowToOrder(r);
+          if (ord) matchedOrders.set(ord.orderId, ord);
+        }
+        for (const ord of Object.values(data.orders || {})) {
+          const ordPhone = normalizeAccountKey(ord?.customer?.phone || ord?.unlockedByPhone || "");
+          if (ord && ordPhone === key && !matchedOrders.has(ord.orderId)) {
+            matchedOrders.set(ord.orderId, ord);
+          }
+        }
+        for (const ord of matchedOrders.values()) {
+          if (!ord.customerAccountDeleted) {
+            const archived = { ...ord, customerAccountDeleted: true, updatedAt: nowIso };
+            await upsertOrderRow(client, archived);
+            updatedOrders.push(archived);
+          }
+        }
+
+        await client.query("DELETE FROM accounts WHERE account_key = $1", [key]);
+        await client.query("DELETE FROM auth_sessions WHERE user_id = $1", [key]);
+        await client.query("DELETE FROM presence_sessions WHERE phone = $1", [key]);
+        await client.query("DELETE FROM telegram_connects WHERE phone = $1", [key]);
+        await client.query("DELETE FROM work_history WHERE user_id = $1", [key]);
+        await client.query("DELETE FROM credit_ledger WHERE account_key = $1", [key]);
+      });
+
+      if (data.accounts) delete data.accounts[key];
+      if (data.authSessions) {
+        for (const [sid, sess] of Object.entries(data.authSessions)) {
+          if (sess && normalizeAccountKey(sess.userId) === key) delete data.authSessions[sid];
+        }
+      }
+      if (data.sessions) {
+        for (const [sid, sess] of Object.entries(data.sessions)) {
+          if (sess && normalizeAccountKey(sess.phone) === key) delete data.sessions[sid];
+        }
+      }
+      if (data.telegramConnects) {
+        for (const [tok, tc] of Object.entries(data.telegramConnects)) {
+          if (tc && normalizeAccountKey(tc.phone) === key) delete data.telegramConnects[tok];
+        }
+      }
+      if (Array.isArray(data.workHistory)) {
+        data.workHistory = data.workHistory.filter((h) => normalizeAccountKey(h?.userId) !== key);
+      }
+      if (Array.isArray(data.creditLedger)) {
+        data.creditLedger = data.creditLedger.filter((r) => normalizeAccountKey(r?.accountKey) !== key);
+      }
+      for (const ord of updatedOrders) {
+        data.orders[ord.orderId] = ord;
+      }
+      return { deleted: true, kind: "account", id: key, phone: key };
     });
   }
 
@@ -952,6 +1086,7 @@ class OrderStore {
     }
 
     for (const ord of orders) {
+      if (ord?.customerAccountDeleted) continue;
       const phone = normalizeAccountKey(ord?.customer?.phone || ord?.unlockedByPhone || "");
       if (!phone) continue;
       const entry = ensureEntry(phone, phone);

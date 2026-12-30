@@ -658,7 +658,7 @@
       const amtEl = tr.querySelector(".inline-credit-input");
       const noteEl = tr.querySelector(".inline-note-input");
       state.drafts.set(phone, {
-        amount: amtEl ? amtEl.value : "1",
+        amount: amtEl ? amtEl.value : "",
         note: noteEl ? noteEl.value : ""
       });
     });
@@ -744,17 +744,17 @@
 
         let grantBoxHtml = "";
         if (u.phone) {
-          const draft = state.drafts.get(u.phone) || { amount: "1", note: "" };
+          const draft = state.drafts.get(u.phone) || { amount: "", note: "" };
+          const clearDisabled = remainCredits <= 0 ? ' disabled title="គ្មាន Credit នៅសល់សម្រាប់លុបទេ"' : ' title="លុប Credit នៅសល់ទៅ 0"';
           grantBoxHtml = `
             <div class="direct-credit-box">
               <div class="direct-presets">
-                <button type="button" class="preset-btn" data-quick-phone="${phoneStr}" data-quick-delta="1">+1</button>
-                <button type="button" class="preset-btn" data-quick-phone="${phoneStr}" data-quick-delta="5">+5</button>
-                <button type="button" class="preset-btn" data-quick-phone="${phoneStr}" data-quick-delta="10">+10</button>
                 <button type="button" class="preset-btn" data-fill-phone="${phoneStr}" title="បញ្ចូលទៅប្រអប់កំណត់លម្អិតខាងលើ">⚙️ កំណត់</button>
+                <button type="button" class="preset-btn is-warn" data-clear-credit-phone="${phoneStr}"${clearDisabled}>🗑️ លុប Credit</button>
+                <button type="button" class="preset-btn is-danger" data-delete-account-id="${escapeHtml(u.id)}" title="លុបគណនីនេះចេញពីប្រព័ន្ធ">🗑️ លុប Account</button>
               </div>
               <div class="direct-input-row">
-                <input type="number" class="form-control inline-credit-input" value="${escapeHtml(draft.amount)}" min="-1000" max="10000" step="1" aria-label="ចំនួន Credit សម្រាប់ ${phoneStr}" />
+                <input type="number" class="form-control inline-credit-input" value="${escapeHtml(draft.amount)}" placeholder="ចំនួន..." min="-1000" max="10000" step="1" aria-label="ចំនួន Credit សម្រាប់ ${phoneStr}" />
                 <input type="text" class="form-control inline-note-input" value="${escapeHtml(draft.note)}" placeholder="ចំណាំ..." aria-label="ចំណាំសម្រាប់ ${phoneStr}" />
                 <button type="button" class="btn btn-gold btn-xs inline-grant-btn" data-phone="${phoneStr}">ផ្ដល់</button>
               </div>
@@ -764,7 +764,10 @@
           grantBoxHtml = `
             <div class="direct-credit-box">
               <span class="muted">ភ្ញៀវ (មិនទាន់ចុះឈ្មោះលេខទូរស័ព្ទ)</span>
-              <button type="button" class="btn btn-ghost btn-xs focus-manual-grant">បញ្ចូលលេខទូរស័ព្ទផ្ទាល់</button>
+              <div class="direct-presets">
+                <button type="button" class="btn btn-ghost btn-xs focus-manual-grant">បញ្ចូលលេខទូរស័ព្ទផ្ទាល់</button>
+                <button type="button" class="preset-btn is-danger" data-delete-account-id="${escapeHtml(u.id)}" title="លុប Session ភ្ញៀវនេះ">🗑️ លុប Account</button>
+              </div>
             </div>
           `;
         }
@@ -1574,6 +1577,73 @@
     }
   }
 
+  async function clearAccountCreditsAction(phone, triggerBtn = null) {
+    const cleanPhone = String(phone || "").trim();
+    if (!cleanPhone) return null;
+    const user = findUserByPhoneOrAccount(cleanPhone);
+    const name = user?.name || cleanPhone;
+    const remain = Math.max(0, Number(user?.credits) || 0);
+    const used = Math.max(0, Number(user?.usedCredits) || 0);
+
+    const confirmed = await askConfirm(
+      "🗑️ បញ្ជាក់ការលុប Credit",
+      `តើអ្នកពិតជាចង់លុប Credit នៅសល់របស់ ${name} (${cleanPhone}) ទៅជា 0 មែនទេ?\n\nនៅសល់បច្ចុប្បន្ន៖ ${remain} Credit -> នឹងក្លាយជា 0 Credit\nធ្លាប់ប្រើពីមុន៖ ${used} Credit (រក្សាទុកក្នុងប្រវត្តិ Audit)`
+    );
+    if (!confirmed) return null;
+
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await apiRequest("/api/credits/clear", {
+        method: "POST",
+        body: { phone: cleanPhone, note: `លុប Credit ពី Admin (ពី ${remain} -> 0)` }
+      });
+      state.drafts.delete(cleanPhone);
+      showToast(`🗑️ បានលុប Credit របស់ ${cleanPhone} (ពី ${res.previousCredits ?? remain} -> 0)`, "success");
+      await loadOverview({ silent: true });
+      return res;
+    } catch (err) {
+      if (err.status !== 401) showToast(`❌ លុប Credit បរាជ័យ៖ ${err.message}`, "error");
+      return null;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  async function deleteAccountAction(targetId, triggerBtn = null) {
+    const cleanId = String(targetId || "").trim();
+    if (!cleanId) return null;
+    const user =
+      (state.allUsersCache || []).find((u) => String(u.id) === cleanId || String(u.phone) === cleanId) || null;
+    const name = user?.name || cleanId;
+    const isGuest = cleanId.startsWith("session:") || user?.isGuestSession;
+    const remain = Math.max(0, Number(user?.credits) || 0);
+    const used = Math.max(0, Number(user?.usedCredits) || 0);
+
+    const msg = isGuest
+      ? `តើអ្នកពិតជាចង់លុប Guest Session "${name}" (${cleanId}) ចេញពីប្រព័ន្ធមែនទេ?`
+      : `⚠️ តើអ្នកពិតជាចង់លុបគណនី ${name} (${cleanId}) ចេញពីប្រព័ន្ធទាំងស្រុងមែនទេ?\n\n• Credit នៅសល់៖ ${remain} • ធ្លាប់ប្រើ៖ ${used}\n• សកម្មភាពនេះនឹងលុប Account, Login Session, ប្រវត្តិ Credit និងការកំណត់គណនីចេញពីប្រព័ន្ធ (មិនអាចស្ដារវិញបានទេ)។`;
+
+    const confirmed = await askConfirm("🗑️ បញ្ជាក់ការលុប Account", msg);
+    if (!confirmed) return null;
+
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await apiRequest("/api/admin/users/delete", {
+        method: "POST",
+        body: { accountId: cleanId }
+      });
+      state.drafts.delete(cleanId);
+      showToast(`🗑️ បានលុប Account "${name}" ចេញពីប្រព័ន្ធជោគជ័យ!`, "success");
+      await loadOverview({ silent: true });
+      return res;
+    } catch (err) {
+      if (err.status !== 401) showToast(`❌ លុប Account បរាជ័យ៖ ${err.message}`, "error");
+      return null;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
   async function executeQuickCreditForOrder({
     orderId,
     phone,
@@ -1787,19 +1857,24 @@
       e.preventDefault();
       const phone = $("grant-phone-input").value.trim();
       const mode = $("grant-mode-select").value;
-      const amount = Number($("grant-amount-input").value);
+      const rawAmt = $("grant-amount-input").value.trim();
+      const amount = Number(rawAmt);
       const note = $("grant-note-input").value.trim();
-      if (!Number.isFinite(amount)) {
-        showToast("ចំនួន Credit មិនត្រឹមត្រូវទេ។", "error");
+      if (!rawAmt || !Number.isFinite(amount) || (mode === "delta" && amount === 0) || (mode === "absolute" && amount < 0)) {
+        showToast("សូមវាយបញ្ចូលចំនួន Credit ជាមុនសិន។", "error");
+        $("grant-amount-input").focus();
         return;
       }
-      await grantCredits({
+      const res = await grantCredits({
         phone,
         delta: mode === "delta" ? amount : undefined,
         absoluteCredits: mode === "absolute" ? amount : undefined,
         note,
         triggerBtn: $("btn-manual-grant")
       });
+      if (res) {
+        $("grant-amount-input").value = "";
+      }
     });
 
     $("users-tbody").addEventListener("keydown", (e) => {
@@ -1812,7 +1887,7 @@
       if (btn) btn.click();
     });
 
-    // Delegated clicks inside Users Table (Credit ledger + Quick presets + Inline grant)
+    // Delegated clicks inside Users Table (Credit ledger + Clear credit + Delete account + Inline grant)
     $("users-tbody").addEventListener("click", async (e) => {
       const ledgerBtn = e.target.closest("[data-ledger-phone]");
       if (ledgerBtn) {
@@ -1820,20 +1895,23 @@
         return;
       }
 
-      const presetBtn = e.target.closest("[data-quick-phone]");
-      if (presetBtn) {
-        const phone = presetBtn.dataset.quickPhone;
-        const delta = Number(presetBtn.dataset.quickDelta || 1);
-        const tr = presetBtn.closest("tr");
-        const note = tr?.querySelector(".inline-note-input")?.value.trim() || `បន្ថែម +${delta} ពី Admin`;
-        await grantCredits({ phone, delta, note, triggerBtn: presetBtn });
+      const clearBtn = e.target.closest("[data-clear-credit-phone]");
+      if (clearBtn) {
+        await clearAccountCreditsAction(clearBtn.dataset.clearCreditPhone, clearBtn);
+        return;
+      }
+
+      const delBtn = e.target.closest("[data-delete-account-id]");
+      if (delBtn) {
+        await deleteAccountAction(delBtn.dataset.deleteAccountId, delBtn);
         return;
       }
 
       const fillBtn = e.target.closest("[data-fill-phone]");
       if (fillBtn) {
         $("grant-phone-input").value = fillBtn.dataset.fillPhone || "";
-        $("grant-phone-input").focus();
+        $("grant-amount-input").value = "";
+        $("grant-amount-input").focus();
         return;
       }
 
@@ -1841,10 +1919,12 @@
       if (grantBtn) {
         const phone = grantBtn.dataset.phone;
         const tr = grantBtn.closest("tr");
-        const amount = Number(tr?.querySelector(".inline-credit-input")?.value);
+        const rawAmt = String(tr?.querySelector(".inline-credit-input")?.value ?? "").trim();
+        const amount = Number(rawAmt);
         const note = tr?.querySelector(".inline-note-input")?.value.trim() || "";
-        if (!Number.isFinite(amount) || amount === 0) {
-          showToast("សូមបញ្ចូលចំនួន Credit ខុសពី 0។", "error");
+        if (!rawAmt || !Number.isFinite(amount) || amount === 0) {
+          showToast("សូមវាយបញ្ចូលចំនួន Credit ជាមុនសិន។", "error");
+          tr?.querySelector(".inline-credit-input")?.focus();
           return;
         }
         await grantCredits({ phone, delta: amount, note, triggerBtn: grantBtn });
