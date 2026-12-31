@@ -809,6 +809,7 @@
           grantBoxHtml = `
             <div class="direct-credit-box">
               <div class="direct-presets">
+                <button type="button" class="preset-btn is-test-login" data-impersonate-phone="${phoneStr}" title="ចូលតេស្តក្នុងគណនីនេះដោយផ្ទាល់នៅផ្ទាំងមេ (មិនបាច់ប្រើ Password)">🔑 ចូលតេស្ត</button>
                 <button type="button" class="${chatBtnCls}" data-chat-btn-target="${targetIdEsc}" title="ផ្ញើសារទៅអេក្រង់អតិថិជន">${chatBtnLabel}</button>
                 <button type="button" class="preset-btn" data-fill-phone="${phoneStr}" title="បញ្ចូលទៅប្រអប់កំណត់លម្អិតខាងលើ">⚙️ កំណត់</button>
                 <button type="button" class="preset-btn is-warn" data-clear-credit-phone="${phoneStr}"${clearDisabled}>🗑️ លុប Credit</button>
@@ -1593,13 +1594,70 @@
 
   function closeUserWorkHistoryModal() {
     state.activeWorkHistoryPhone = "";
+    const impBtn = $("btn-work-history-impersonate");
+    if (impBtn) {
+      impBtn.dataset.phone = "";
+      impBtn.classList.add("hidden");
+    }
     $("user-work-history-modal")?.classList.add("hidden");
+  }
+
+  async function launchAdminTestLogin(phone, historyId = "", triggerBtn = null) {
+    const cleanPhone = normalizePhoneKey(phone);
+    if (!cleanPhone) {
+      showToast("❌ គណនីភ្ញៀវ (Guest) មិនមានគណនីសម្រាប់ចូលតេស្តទេ។", "error");
+      return;
+    }
+    let testWin = null;
+    try {
+      testWin = window.open("about:blank", "_blank");
+    } catch {}
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const payload = { phone: cleanPhone };
+      if (historyId) payload.historyId = String(historyId).trim();
+      const res = await apiRequest("/api/admin/users/impersonate", {
+        method: "POST",
+        body: payload
+      });
+      if (!res || !res.testLoginUrl) {
+        throw new Error("មិនទទួលបានតំណចូលតេស្តពី Server ទេ");
+      }
+      if (testWin && !testWin.closed) {
+        testWin.location.href = res.testLoginUrl;
+        try {
+          testWin.focus();
+        } catch {}
+      } else {
+        window.location.href = res.testLoginUrl;
+      }
+      showToast(
+        `🔑 បានបើកផ្ទាំងតេស្តគណនី ${res.name || res.phone} (${res.credits ?? 0} Credit) រួចរាល់!`,
+        "success"
+      );
+    } catch (err) {
+      if (testWin && !testWin.closed) {
+        try {
+          testWin.close();
+        } catch {}
+      }
+      if (err.status !== 401) {
+        showToast(`❌ បើកតេស្តគណនីបរាជ័យ៖ ${err.message}`, "error");
+      }
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
   }
 
   async function openUserWorkHistoryModal(phone) {
     const cleanPhone = normalizePhoneKey(phone);
     if (!cleanPhone) return;
     state.activeWorkHistoryPhone = cleanPhone;
+    const impHeaderBtn = $("btn-work-history-impersonate");
+    if (impHeaderBtn) {
+      impHeaderBtn.dataset.phone = cleanPhone;
+      impHeaderBtn.classList.toggle("hidden", cleanPhone.startsWith("session:"));
+    }
     const modal = $("user-work-history-modal");
     const titleEl = $("work-history-title");
     const subEl = $("work-history-subtitle");
@@ -1704,7 +1762,10 @@
                       ${unlockBadge}
                       ${photoBadge}
                     </div>
-                    <span class="view-chip" title="${escapeHtml(exactStr)}">🕒 ${escapeHtml(timeStr)}</span>
+                    <div class="btn-row">
+                      <span class="view-chip" title="${escapeHtml(exactStr)}">🕒 ${escapeHtml(timeStr)}</span>
+                      ${!cleanPhone.startsWith("session:") ? `<button type="button" class="btn btn-outline btn-xs" data-impersonate-phone="${escapeHtml(cleanPhone)}" data-impersonate-history-id="${escapeHtml(card.id)}" title="បើកកាតនេះក្នុងគណនីគេដើម្បីតេស្តផ្ទាល់">🧪 តេស្តកាតនេះ</button>` : ""}
+                    </div>
                   </div>
                   ${metaItems.length ? `<div class="work-history-item-meta">${metaItems.join("")}</div>` : ""}
                   ${card.greeting ? `<div class="work-history-greeting">💬 ${escapeHtml(card.greeting)}</div>` : ""}
@@ -2521,8 +2582,18 @@
       if (btn) btn.click();
     });
 
-    // Delegated clicks inside Users Table (Chat + Credit ledger + Clear credit + Delete account + Inline grant)
+    // Delegated clicks inside Users Table (Test login + Chat + Credit ledger + Clear credit + Delete account + Inline grant)
     $("users-tbody").addEventListener("click", async (e) => {
+      const impBtn = e.target.closest("[data-impersonate-phone]");
+      if (impBtn) {
+        await launchAdminTestLogin(
+          impBtn.dataset.impersonatePhone,
+          impBtn.dataset.impersonateHistoryId || "",
+          impBtn
+        );
+        return;
+      }
+
       const chatBtn = e.target.closest("[data-chat-btn-target]");
       if (chatBtn) {
         await openUserChatModal(chatBtn.dataset.chatBtnTarget);
@@ -3044,9 +3115,22 @@
       });
     });
 
-    // User Work History modal close & refresh bindings
+    // User Work History modal close, impersonate & refresh bindings
     $("btn-close-work-history-modal")?.addEventListener("click", closeUserWorkHistoryModal);
     $("btn-work-history-close")?.addEventListener("click", closeUserWorkHistoryModal);
+    $("btn-work-history-impersonate")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      await launchAdminTestLogin(btn.dataset.phone || state.activeWorkHistoryPhone, "", btn);
+    });
+    $("work-history-cards-list")?.addEventListener("click", async (e) => {
+      const impBtn = e.target.closest("[data-impersonate-phone]");
+      if (!impBtn) return;
+      await launchAdminTestLogin(
+        impBtn.dataset.impersonatePhone,
+        impBtn.dataset.impersonateHistoryId || "",
+        impBtn
+      );
+    });
     $("btn-refresh-work-history")?.addEventListener("click", () => {
       if (state.activeWorkHistoryPhone) openUserWorkHistoryModal(state.activeWorkHistoryPhone);
     });

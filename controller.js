@@ -832,6 +832,76 @@ function createAdminController({
     };
   }
 
+  function resolveSafeMainAppUrl(candidate = "") {
+    const fallbackUrl = String(config.mainAppUrl || "https://laormen-bw.vercel.app").trim().replace(/\/+$/, "");
+    const raw = String(candidate || "").trim();
+    if (!raw) return fallbackUrl;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return fallbackUrl;
+      const fallbackParsed = new URL(fallbackUrl);
+      const isSameHost = parsed.hostname.toLowerCase() === fallbackParsed.hostname.toLowerCase();
+      const isLocal = !process.env.VERCEL && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+      if (isSameHost || isLocal) {
+        return parsed.origin.replace(/\/+$/, "");
+      }
+    } catch {}
+    return fallbackUrl;
+  }
+
+  async function createAdminTestLoginSession(body = {}) {
+    const rawTarget = String(body.phone || body.userId || body.accountId || body.targetKey || "").trim();
+    if (!rawTarget || rawTarget.startsWith("session:")) {
+      const err = new Error("សូមជ្រើសរើសគណនីដែលបានចុះឈ្មោះលេខទូរស័ព្ទជាមុនសិន (Guest Session មិនមានគណនី Login ទេ)");
+      err.statusCode = 400;
+      throw err;
+    }
+    const cleanPhone = normalizeAccountKey(rawTarget);
+    if (!cleanPhone) {
+      const err = new Error("phone is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    let acc = store.getAccount(cleanPhone);
+    if (!acc && !process.env.VERCEL && typeof store.refresh === "function") {
+      await store.refresh();
+      acc = store.getAccount(cleanPhone);
+    }
+    if (!acc) {
+      const err = new Error("រកមិនឃើញគណនីដែលបានចុះឈ្មោះសម្រាប់លេខនេះទេ");
+      err.statusCode = 404;
+      throw err;
+    }
+    if (typeof store.createAuthSession !== "function" || typeof store.getOrCreateAuthSecret !== "function") {
+      const err = new Error("Auth session store is unavailable");
+      err.statusCode = 500;
+      throw err;
+    }
+    const ttlMs = 15 * 60 * 1000;
+    const session = await store.createAuthSession(acc.accountKey, ttlMs);
+    const secret = await store.getOrCreateAuthSecret();
+    const token = signSessionToken(session.sessionId, secret);
+    const mainAppUrl = resolveSafeMainAppUrl(body.mainAppBaseUrl || body.mainAppUrl || "");
+    const cleanHistoryId = String(body.historyId || "").trim().slice(0, 80);
+    const hashParams = new URLSearchParams({
+      adminTestToken: token,
+      adminTestPhone: acc.accountKey
+    });
+    if (cleanHistoryId) {
+      hashParams.set("adminTestHistoryId", cleanHistoryId);
+    }
+    const testLoginUrl = `${mainAppUrl}/#${hashParams.toString()}`;
+    return {
+      phone: acc.accountKey,
+      name: acc.name || acc.accountKey,
+      credits: Math.max(0, Number(acc.credits) || 0),
+      sessionId: session.sessionId,
+      expiresAtMs: session.expiresAtMs,
+      mainAppUrl,
+      testLoginUrl
+    };
+  }
+
   async function getUserMessages(targetKey = "", { markRead = true, limit = 150 } = {}) {
     const cleanTarget = String(targetKey || "").trim();
     if (!cleanTarget) {
@@ -1643,6 +1713,10 @@ function createAdminController({
       const out = await sendDirectMessageToUser(body);
       return { statusCode: 200, body: { ok: true, action, ...out } };
     }
+    if (action === "impersonate_user") {
+      const out = await createAdminTestLoginSession(body);
+      return { statusCode: 200, body: { ok: true, action, ...out } };
+    }
 
     if (action === "save_settings" || action === "update_settings") {
       const settings = await saveSettings(body.settings || body, pathname);
@@ -2107,6 +2181,7 @@ function createAdminController({
     getUsers,
     getUserCreditHistory,
     getUserWorkHistory,
+    createAdminTestLoginSession,
     getUserMessages,
     sendDirectMessageToUser,
     getFreeDownloadStats,

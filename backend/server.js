@@ -59,6 +59,7 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin/users": ["GET", "POST"],
   "/api/admin/users/delete": ["POST"],
   "/api/admin/users/history": ["GET", "POST"],
+  "/api/admin/users/impersonate": ["POST"],
   "/api/admin/credits/history": ["GET", "POST"],
   "/api/admin/messages": ["GET", "POST"],
   "/api/admin/messages/send": ["POST"],
@@ -535,6 +536,14 @@ function createAdminServer(options = {}) {
         if (!requireAdmin(req, res, config, corsOrigin)) return;
         const body = await parseJsonBody(req);
         const out = await adminController.sendDirectMessageToUser(body);
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/admin/users/impersonate") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = await parseJsonBody(req);
+        const out = await adminController.createAdminTestLoginSession(body);
         sendJson(res, 200, { ok: true, ...out }, corsOrigin);
         return;
       }

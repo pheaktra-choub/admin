@@ -152,10 +152,53 @@ function createMockPgPool() {
       tables.work_history = tables.work_history.filter((r) => r.user_id !== params[0]);
       return { rows: [], rowCount: 0 };
     }
-    if (/^DELETE FROM (auth_sessions|telegram_connects)/i.test(compact)) {
+    if (/^DELETE FROM auth_sessions WHERE session_id = \$1$/i.test(compact)) {
+      const had = tables.auth_sessions.delete(params[0]);
+      return { rows: [], rowCount: had ? 1 : 0 };
+    }
+    if (/^DELETE FROM auth_sessions WHERE user_id = \$1$/i.test(compact)) {
+      let count = 0;
+      for (const [sid, s] of tables.auth_sessions.entries()) {
+        if (s.user_id === params[0]) {
+          tables.auth_sessions.delete(sid);
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+    if (/^DELETE FROM auth_sessions WHERE expires_at_ms <= \$1$/i.test(compact)) {
+      for (const [sid, s] of tables.auth_sessions.entries()) {
+        if (Number(s.expires_at_ms || 0) <= Number(params[0] || 0)) tables.auth_sessions.delete(sid);
+      }
       return { rows: [], rowCount: 0 };
     }
-    if (/^SELECT \* FROM (auth_sessions|telegram_connects)/i.test(compact)) {
+    if (/^SELECT \* FROM auth_sessions WHERE session_id = \$1$/i.test(compact)) {
+      const row = tables.auth_sessions.get(params[0]);
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
+    if (/^SELECT \* FROM auth_sessions WHERE expires_at_ms > \$1$/i.test(compact)) {
+      const rows = Array.from(tables.auth_sessions.values()).filter(
+        (r) => Number(r.expires_at_ms || 0) > Number(params[0] || 0)
+      );
+      return { rows, rowCount: rows.length };
+    }
+    if (/^SELECT \* FROM auth_sessions$/i.test(compact)) {
+      return { rows: Array.from(tables.auth_sessions.values()), rowCount: tables.auth_sessions.size };
+    }
+    if (/^INSERT INTO auth_sessions /i.test(compact)) {
+      tables.auth_sessions.set(params[0], {
+        session_id: params[0],
+        user_id: params[1],
+        created_at: params[2],
+        last_used_at: params[3],
+        expires_at_ms: Number(params[4] || 0)
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^DELETE FROM telegram_connects/i.test(compact)) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT \* FROM telegram_connects/i.test(compact)) {
       return { rows: [], rowCount: 0 };
     }
     if (/^SELECT \* FROM work_history /i.test(compact)) {
@@ -730,11 +773,53 @@ async function runTests() {
       assert.strictEqual(panelHistResp.totalCards, 2);
 
       assert.ok(adminHtml.includes('id="user-work-history-modal"'));
+      assert.ok(adminHtml.includes('id="btn-work-history-impersonate"'));
       assert.ok(adminHtml.includes('data-filter="free-multi"'));
       assert.ok(adminHtml.includes('id="cnt-free-multi"'));
-      assert.ok(adminHtml.includes("v=20261231d"));
+      assert.ok(adminHtml.includes("v=20261231e"));
       assert.ok(adminJsText.includes("openUserWorkHistoryModal"));
       assert.ok(adminJsText.includes("data-work-history-phone"));
+      assert.ok(adminJsText.includes("launchAdminTestLogin"));
+      assert.ok(adminJsText.includes("data-impersonate-phone"));
+
+      // 4i. Admin One-Click Test Login (Impersonation without exposing PIN)
+      const unauthImpRes = await fetch(`${baseUrl}/api/admin/users/impersonate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: "012777666" })
+      });
+      assert.strictEqual(unauthImpRes.status, 401);
+
+      const guestImpRes = await fetch(`${baseUrl}/api/admin/users/impersonate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ targetKey: "session:sess-guest-99" })
+      });
+      assert.strictEqual(guestImpRes.status, 400);
+
+      const impRes = await fetch(`${baseUrl}/api/admin/users/impersonate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({
+          phone: "012777666",
+          historyId: "hist-free-1",
+          mainAppBaseUrl: "https://evil.example"
+        })
+      }).then((r) => r.json());
+      assert.strictEqual(impRes.ok, true);
+      assert.strictEqual(impRes.phone, "012777666");
+      assert.ok(impRes.sessionId);
+      assert.ok(
+        impRes.testLoginUrl.startsWith("https://laormen-bw.vercel.app/#"),
+        "Untrusted mainAppBaseUrl must fallback cleanly and place token in URL hash fragment"
+      );
+      assert.ok(impRes.testLoginUrl.includes("adminTestToken="));
+      assert.ok(impRes.testLoginUrl.includes("adminTestHistoryId=hist-free-1"));
+      assert.ok(pgPool.tables.auth_sessions.has(impRes.sessionId), "Impersonated session must persist to PostgreSQL auth_sessions");
+      const hashQuery = new URLSearchParams(impRes.testLoginUrl.split("#")[1] || "");
+      const signedTok = hashQuery.get("adminTestToken");
+      const resolvedAdminTest = await store.getAuthSession(signedTok.split(".")[0]);
+      assert.ok(resolvedAdminTest && resolvedAdminTest.account.accountKey === "012777666");
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check
