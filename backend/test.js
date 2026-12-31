@@ -776,7 +776,9 @@ async function runTests() {
       assert.ok(adminHtml.includes('id="btn-work-history-impersonate"'));
       assert.ok(adminHtml.includes('data-filter="free-multi"'));
       assert.ok(adminHtml.includes('id="cnt-free-multi"'));
-      assert.ok(adminHtml.includes("v=20261231f"));
+      assert.ok(adminHtml.includes("v=20261231g"));
+      assert.ok(adminHtml.includes("cambodia-flag-svg"), "Admin header and auth logo must include Cambodia flag SVG emblem");
+      assert.ok(adminHtml.includes("stat-sub-list") && adminHtml.includes("stat-line"), "Top 6 stat cards should render compact aligned stat rows");
       assert.ok(!adminHtml.includes('id="manual-credit-form"'), "Removed manual-credit-form must stay absent from Admin UI");
       assert.ok(
         !adminHtml.includes("ផ្ដល់ Credit ដោយផ្ទាល់តាមលេខទូរស័ព្ទ ឬ ID គណនី"),
