@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { verifyKhqrPayment } = require("./backend/khqr");
-const { normalizeAccountKey, normalizeTelegramContact } = require("./backend/store");
+const { normalizeAccountKey, normalizeTelegramContact, hashSecret, verifySecretHash } = require("./backend/store");
 const { TelegramClient, escapeHtml } = require("./backend/telegram");
 
 const SAFE_IMAGE_EXT = new Set(["webp", "png", "jpg", "jpeg"]);
@@ -475,6 +475,16 @@ function createAdminController({
     }
   }
 
+  function verifyAdminSecret(candidate) {
+    const raw = String(candidate || "").trim();
+    if (!raw) return false;
+    const saved = store && typeof store.getSettings === "function" ? store.getSettings() : {};
+    if (saved && saved.adminSecretSalt && saved.adminSecretHash) {
+      return verifySecretHash(raw, saved.adminSecretSalt, saved.adminSecretHash);
+    }
+    return Boolean(config.adminSecret && safeTimingEqual(raw, config.adminSecret));
+  }
+
   function getSanitizedSettings() {
     const saved = store.getSettings();
     return {
@@ -494,7 +504,61 @@ function createAdminController({
       freeTelegramDispatch: config.freeTelegramDispatch !== false,
       maintenanceMode: Boolean(config.maintenanceMode),
       announcementKm: config.announcementKm || "",
+      customAdminPasswordConfigured: Boolean(saved && saved.adminSecretHash),
+      adminPasswordUpdatedAt: (saved && saved.adminSecretUpdatedAt) || "",
       updatedAt: saved.updatedAt || ""
+    };
+  }
+
+  async function changeAdminPassword(rawBody = {}) {
+    const currentPassword = String(rawBody.currentPassword || "").trim();
+    const newPassword = String(rawBody.newPassword || "").trim();
+    const confirmPassword = rawBody.confirmPassword !== undefined ? String(rawBody.confirmPassword || "").trim() : newPassword;
+
+    if (!currentPassword || !verifyAdminSecret(currentPassword)) {
+      const err = new Error("លេខសម្ងាត់បច្ចុប្បន្នមិនត្រឹមត្រូវទេ");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (newPassword.length < 6) {
+      const err = new Error("លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (newPassword.length > 128) {
+      const err = new Error("លេខសម្ងាត់ថ្មីវែងពេក (អតិបរមា ១២៨ តួអក្សរ)");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (confirmPassword !== newPassword) {
+      const err = new Error("លេខសម្ងាត់ថ្មី និងការបញ្ជាក់មិនដូចគ្នាទេ");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (safeTimingEqual(newPassword, currentPassword)) {
+      const err = new Error("លេខសម្ងាត់ថ្មីត្រូវតែខុសពីលេខសម្ងាត់ចាស់");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const { salt, hash } = hashSecret(newPassword);
+    const updatedAt = new Date().toISOString();
+    await store.updateSettings({
+      adminSecretSalt: salt,
+      adminSecretHash: hash,
+      adminSecretUpdatedAt: updatedAt
+    });
+    await store.recordWebhookLog({
+      direction: "outgoing",
+      route: "/api/admin/change-password",
+      ok: true,
+      status: "SAVED",
+      detail: "Admin password updated"
+    }).catch(() => {});
+    return {
+      updatedAt,
+      customAdminPasswordConfigured: true,
+      settings: getSanitizedSettings()
     };
   }
 
@@ -2174,6 +2238,8 @@ function createAdminController({
 
   return {
     applyStoredSettings,
+    verifyAdminSecret,
+    changeAdminPassword,
     getSanitizedSettings,
     saveSettings,
     getOverview,

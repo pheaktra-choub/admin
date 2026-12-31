@@ -776,7 +776,7 @@ async function runTests() {
       assert.ok(adminHtml.includes('id="btn-work-history-impersonate"'));
       assert.ok(adminHtml.includes('data-filter="free-multi"'));
       assert.ok(adminHtml.includes('id="cnt-free-multi"'));
-      assert.ok(adminHtml.includes("v=20261231h"));
+      assert.ok(adminHtml.includes("v=20261231i"));
       assert.ok(adminHtml.includes("stat-accent-gold"), "Top KPI cards should include modern accent classes");
       assert.ok(fs.readFileSync(path.join(__dirname, "..", "admin.css"), "utf8").includes("--border-glass"));
       assert.ok(adminHtml.includes("cambodia-flag-svg"), "Admin header and auth logo must include Cambodia flag SVG emblem");
@@ -838,6 +838,84 @@ async function runTests() {
     ).then((r) => r.json());
     assert.strictEqual(viaRewrite.ok, true);
     assert.strictEqual(viaRewrite.settings.merchantName, "SHARED DB STUDIO");
+
+    // 5b. Change Admin Password flow + PostgreSQL persistence across server reload
+    {
+      const unauthCp = await fetch(`${baseUrl}/api/admin/change-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: "wrong", newPassword: "new-secret-999", confirmPassword: "new-secret-999" })
+      });
+      assert.strictEqual(unauthCp.status, 401);
+
+      const badCurCp = await fetch(`${baseUrl}/api/admin/change-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ currentPassword: "wrong-current", newPassword: "new-secret-999", confirmPassword: "new-secret-999" })
+      });
+      assert.strictEqual(badCurCp.status, 400);
+
+      const mismatchCp = await fetch(`${baseUrl}/api/admin/change-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ currentPassword: "admin-secret-test", newPassword: "new-secret-999", confirmPassword: "other-secret-999" })
+      });
+      assert.strictEqual(mismatchCp.status, 400);
+
+      const okCpResp = await fetch(`${baseUrl}/api/admin/change-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ currentPassword: "admin-secret-test", newPassword: "new-secret-999", confirmPassword: "new-secret-999" })
+      });
+      assert.strictEqual(okCpResp.status, 200);
+      const okCp = await okCpResp.json();
+      assert.strictEqual(okCp.ok, true);
+      assert.strictEqual(okCp.customAdminPasswordConfigured, true);
+      assert.strictEqual(okCp.settings.adminSecretHash, undefined);
+      assert.strictEqual(okCp.settings.adminSecretSalt, undefined);
+
+      // Old secret must now fail while new secret succeeds
+      const oldOverview = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      });
+      assert.strictEqual(oldOverview.status, 401);
+
+      const newOverview = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { "X-Admin-Secret": "new-secret-999" }
+      });
+      assert.strictEqual(newOverview.status, 200);
+      const newOvBody = await newOverview.json();
+      assert.strictEqual(newOvBody.settings.customAdminPasswordConfigured, true);
+      assert.strictEqual(newOvBody.settings.adminSecretHash, undefined);
+
+      // Reload fresh admin server against same pgPool (simulates cold restart / Vercel serverless)
+      const reloadedAdmin = createAdminServer({
+        pgPool,
+        configOverrides: { PORT: "0", ADMIN_SECRET: "admin-secret-test", NODE_ENV: "test" }
+      });
+      await reloadedAdmin.ready;
+      await new Promise((resolve) => reloadedAdmin.server.listen(0, "127.0.0.1", resolve));
+      const reloadedBase = `http://127.0.0.1:${reloadedAdmin.server.address().port}`;
+      try {
+        const reloadedOld = await fetch(`${reloadedBase}/api/admin/overview`, {
+          headers: { "X-Admin-Secret": "admin-secret-test" }
+        });
+        assert.strictEqual(reloadedOld.status, 401);
+        const reloadedNew = await fetch(`${reloadedBase}/api/admin/overview`, {
+          headers: { "X-Admin-Secret": "new-secret-999" }
+        });
+        assert.strictEqual(reloadedNew.status, 200);
+      } finally {
+        reloadedAdmin.server.close();
+      }
+
+      // Frontend admin HTML & JS wiring check for change password controls
+      const adminHtml = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+      const adminJs = fs.readFileSync(path.join(__dirname, "..", "admin.js"), "utf8");
+      assert.ok(adminHtml.includes('id="btn-change-password"') && adminHtml.includes('id="change-password-modal"'));
+      assert.ok(adminHtml.includes('id="cp-current-password"') && adminHtml.includes('id="cp-new-password"') && adminHtml.includes('id="cp-confirm-password"'));
+      assert.ok(adminJs.includes("/api/admin/change-password") && adminJs.includes("openChangePasswordModal"));
+    }
 
     const vercelCfg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "vercel.json"), "utf8"));
     assert.strictEqual(vercelCfg.version, 2);

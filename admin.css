@@ -2742,6 +2742,29 @@ body {
   }
 }
 
+.change-password-modal-card {
+  max-width: 460px;
+}
+
+.admin-security-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(217, 178, 76, 0.28);
+  background: linear-gradient(135deg, rgba(217, 178, 76, 0.12), rgba(15, 22, 37, 0.68));
+}
+
+.admin-security-bar strong {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--gold-light);
+  margin-bottom: 2px;
+}
+
 @media (max-width: 400px) {
   .live-pill {
     padding: 4px 7px;

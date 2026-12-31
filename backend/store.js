@@ -2583,5 +2583,7 @@ function sanitizePublicAccount(acc) {
 module.exports = {
   OrderStore,
   normalizeAccountKey,
-  normalizeTelegramContact
+  normalizeTelegramContact,
+  hashSecret: hashPin,
+  verifySecretHash: verifyPinHash
 };

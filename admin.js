@@ -248,15 +248,40 @@
     } catch { }
   }
 
+  function openChangePasswordModal() {
+    const modal = $("change-password-modal");
+    if (!modal) return;
+    ["cp-current-password", "cp-new-password", "cp-confirm-password"].forEach((id) => {
+      const inp = $(id);
+      if (inp) {
+        inp.value = "";
+        inp.type = "password";
+      }
+    });
+    const errEl = $("cp-error");
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+    modal.classList.remove("hidden");
+    $("cp-current-password")?.focus();
+  }
+
+  function closeChangePasswordModal() {
+    $("change-password-modal")?.classList.add("hidden");
+  }
+
   function lockToAuthGate(errorMsg = "") {
     stopAutoRefresh();
     stopUserChatPoll();
     closeUserChatModal();
+    closeChangePasswordModal();
     state.secret = "";
     saveStoredSecret("", false);
     $("admin-dashboard").classList.add("hidden");
     $("live-status-pill").classList.add("hidden");
     $("btn-refresh-all").classList.add("hidden");
+    $("btn-change-password")?.classList.add("hidden");
     $("btn-logout").classList.add("hidden");
     $("auth-gate").classList.remove("hidden");
 
@@ -276,6 +301,7 @@
     $("admin-dashboard").classList.remove("hidden");
     $("live-status-pill").classList.remove("hidden");
     $("btn-refresh-all").classList.remove("hidden");
+    $("btn-change-password")?.classList.remove("hidden");
     $("btn-logout").classList.remove("hidden");
     switchTab(state.activeTab || "all");
     startAutoRefresh();
@@ -437,7 +463,7 @@
       const err = new Error(data.error || "លេខសម្ងាត់ Admin មិនត្រឹមត្រូវ (Unauthorized)");
       err.status = 401;
       if (!secretOverride) {
-        lockToAuthGate("សម័យចូលប្រើផុតកំណត់ ឬលេខសម្ងាត់មិនត្រឹមត្រូវ។ សូមបញ្ចូល ADMIN_SECRET ម្ដងទៀត។");
+        lockToAuthGate("សម័យចូលប្រើផុតកំណត់ ឬលេខសម្ងាត់មិនត្រឹមត្រូវ។ សូមបញ្ចូលលេខសម្ងាត់ Admin ម្ដងទៀត។");
       }
       throw err;
     }
@@ -1451,6 +1477,13 @@
     if ($("wh-check-url-input") && !$("wh-check-url-input").value && s.webhookUrl) {
       $("wh-check-url-input").value = s.webhookUrl;
     }
+
+    const pwStatusText = $("admin-password-status-text");
+    if (pwStatusText) {
+      pwStatusText.textContent = s.customAdminPasswordConfigured
+        ? `បានកំណត់លេខសម្ងាត់ផ្ទាល់ខ្លួនរួចរាល់${s.adminPasswordUpdatedAt ? ` (ធ្វើបច្ចុប្បន្នភាព ${formatRelativeTime(s.adminPasswordUpdatedAt)})` : ""} — ចុច «ប្តូរលេខសម្ងាត់ Admin» ដើម្បីផ្លាស់ប្តូរ។`
+        : "កំពុងប្រើលេខសម្ងាត់លំនាំដើម — ចុច «ប្តូរលេខសម្ងាត់ Admin» ដើម្បីកំណត់លេខសម្ងាត់ផ្ទាល់ខ្លួន។";
+    }
   }
 
   function buildGrantConfirmDetails({ phone, delta, absoluteCredits, orderId = "", targetOrder = null, suggestedCredits = null }) {
@@ -2449,6 +2482,72 @@
       showToast("🔒 បានចាក់សោ Admin Panel រួចរាល់។");
     });
 
+    $("btn-change-password")?.addEventListener("click", openChangePasswordModal);
+    $("btn-open-change-password-settings")?.addEventListener("click", openChangePasswordModal);
+    $("btn-close-cp-modal")?.addEventListener("click", closeChangePasswordModal);
+    $("btn-cp-cancel")?.addEventListener("click", closeChangePasswordModal);
+    $("change-password-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("change-password-modal")) closeChangePasswordModal();
+    });
+    document.querySelectorAll(".cp-toggle-vis[data-toggle-pw]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const inp = $(btn.dataset.togglePw);
+        if (inp) inp.type = inp.type === "password" ? "text" : "password";
+      });
+    });
+
+    $("change-password-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = $("cp-error");
+      const showCpErr = (msg) => {
+        if (errEl) {
+          errEl.textContent = msg;
+          errEl.classList.remove("hidden");
+        }
+      };
+      if (errEl) errEl.classList.add("hidden");
+
+      const currentPassword = $("cp-current-password")?.value.trim() || "";
+      const newPassword = $("cp-new-password")?.value.trim() || "";
+      const confirmPassword = $("cp-confirm-password")?.value.trim() || "";
+
+      if (!currentPassword) {
+        showCpErr("សូមបញ្ចូលលេខសម្ងាត់បច្ចុប្បន្ន។");
+        return;
+      }
+      if (newPassword.length < 6) {
+        showCpErr("លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ។");
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        showCpErr("លេខសម្ងាត់ថ្មី និងការបញ្ជាក់មិនដូចគ្នាទេ។");
+        return;
+      }
+
+      const btn = $("btn-cp-submit");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/change-password", {
+          method: "POST",
+          body: { currentPassword, newPassword, confirmPassword }
+        });
+        state.secret = newPassword;
+        let persistLocal = false;
+        try {
+          persistLocal = Boolean(localStorage.getItem(LOCAL_KEY));
+        } catch { }
+        saveStoredSecret(newPassword, persistLocal);
+        if (res.settings) state.settings = res.settings;
+        closeChangePasswordModal();
+        showToast("🔑 បានប្តូរលេខសម្ងាត់ Admin ជោគជ័យ!", "success");
+        await loadOverview({ silent: true });
+      } catch (err) {
+        showCpErr(err.message || "មិនអាចប្តូរលេខសម្ងាត់បានទេ");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
     $("btn-toggle-auto").addEventListener("click", () => {
       state.autoRefresh = !state.autoRefresh;
       updateAutoRefreshUI();
@@ -3265,7 +3364,9 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
-      if ($("user-chat-modal") && !$("user-chat-modal").classList.contains("hidden")) {
+      if ($("change-password-modal") && !$("change-password-modal").classList.contains("hidden")) {
+        closeChangePasswordModal();
+      } else if ($("user-chat-modal") && !$("user-chat-modal").classList.contains("hidden")) {
         closeUserChatModal();
       } else if ($("user-work-history-modal") && !$("user-work-history-modal").classList.contains("hidden")) {
         closeUserWorkHistoryModal();

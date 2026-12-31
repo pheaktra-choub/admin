@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Moul&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="./admin.css?v=20261231h" />
+  <link rel="stylesheet" href="./admin.css?v=20261231i" />
 </head>
 
 <body>
@@ -69,6 +69,11 @@
           <span class="hide-xs">គេហទំព័រមេ</span>
         </a>
 
+        <button type="button" id="btn-change-password" class="btn btn-outline btn-sm hidden" title="ប្តូរលេខសម្ងាត់គណនី Admin">
+          <span>🔑</span>
+          <span class="hide-xs">ប្តូរលេខសម្ងាត់</span>
+        </button>
+
         <button type="button" id="btn-logout" class="btn btn-danger-soft btn-sm hidden">
           <span>🔒</span>
           <span>ចាក់សោ</span>
@@ -106,8 +111,7 @@
         </div>
         <h2>ចូលប្រើប្រាស់ Admin Panel</h2>
         <p class="muted">
-          សូមបញ្ចូលលេខសម្ងាត់អ្នកគ្រប់គ្រង (<code>ADMIN_SECRET</code> ក្នុង <code>.env</code>) ដើម្បីផ្ទៀងផ្ទាត់សិទ្ធិ
-          <code>X-Admin-Secret</code>។
+          សូមបញ្ចូលលេខសម្ងាត់គណនីអ្នកគ្រប់គ្រង (Admin Password) ដើម្បីផ្ទៀងផ្ទាត់សិទ្ធិចូលប្រើប្រាស់។
         </p>
 
         <div id="backend-conn-badge" class="backend-conn-badge hidden" aria-live="polite"></div>
@@ -118,9 +122,9 @@
             <input type="url" id="backend-base-input" class="form-control" placeholder="http://localhost:3000" />
           </div>
           <div class="form-group">
-            <label for="admin-secret-input" class="form-label">លេខសម្ងាត់ Admin (Admin Secret)</label>
+            <label for="admin-secret-input" class="form-label">លេខសម្ងាត់ Admin (Admin Password)</label>
             <div class="input-with-btn">
-              <input type="password" id="admin-secret-input" class="form-control" placeholder="បញ្ចូល ADMIN_SECRET..."
+              <input type="password" id="admin-secret-input" class="form-control" placeholder="បញ្ចូលលេខសម្ងាត់ Admin..."
                 required />
               <button type="button" id="btn-toggle-secret-vis" class="btn btn-ghost btn-sm"
                 aria-label="បង្ហាញ ឬលាក់លេខសម្ងាត់">👁️</button>
@@ -734,10 +738,21 @@ export default {
             <p class="muted">ការកែប្រែទាំងនេះនឹងធ្វើបច្ចុប្បន្នភាព Config របស់ Server និងគេហទំព័រមេភ្លាមៗ។ សម្រាប់ Telegram Bot Webhook សូមប្រើផ្ទាំងខាងលើ។</p>
           </div>
           <div class="panel-head-actions">
+            <button type="button" id="btn-open-change-password-settings" class="btn btn-gold btn-sm">
+              <span>🔑</span>
+              <span>ប្តូរលេខសម្ងាត់ Admin</span>
+            </button>
             <button type="button" id="btn-jump-webhook-tab" class="btn btn-outline btn-sm">
               <span>🤖</span>
               <span>កំណត់ Telegram Bot Webhook →</span>
             </button>
+          </div>
+        </div>
+
+        <div id="admin-password-status-note" class="admin-security-bar">
+          <div>
+            <strong>🔐 សុវត្ថិភាពគណនី Admin</strong>
+            <p id="admin-password-status-text" class="muted">កំពុងប្រើលេខសម្ងាត់លំនាំដើម — ចុច «ប្តូរលេខសម្ងាត់ Admin» ដើម្បីកំណត់លេខសម្ងាត់ផ្ទាល់ខ្លួន។</p>
           </div>
         </div>
 
@@ -1017,6 +1032,45 @@ export default {
     </div>
   </div>
 
+  <!-- Change Admin Password Modal -->
+  <div id="change-password-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cp-modal-title">
+    <div class="modal-card change-password-modal-card">
+      <div class="receipt-modal-head">
+        <h3 id="cp-modal-title">🔑 ប្តូរលេខសម្ងាត់គណនី Admin</h3>
+        <button type="button" id="btn-close-cp-modal" class="btn btn-ghost btn-xs" aria-label="បិទ">✕</button>
+      </div>
+      <p class="muted" style="margin-bottom:14px;">បន្ទាប់ពីប្តូរជោគជ័យ អ្នកត្រូវប្រើលេខសម្ងាត់ថ្មីនេះសម្រាប់ចូលប្រើ Admin Panel ទាំងអស់។</p>
+      <form id="change-password-form" class="auth-form" autocomplete="off">
+        <div class="form-group">
+          <label for="cp-current-password" class="form-label">លេខសម្ងាត់បច្ចុប្បន្ន</label>
+          <div class="input-with-btn">
+            <input type="password" id="cp-current-password" class="form-control" placeholder="បញ្ចូលលេខសម្ងាត់ចាស់..." required />
+            <button type="button" class="btn btn-ghost btn-sm cp-toggle-vis" data-toggle-pw="cp-current-password" aria-label="បង្ហាញ ឬលាក់">👁️</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="cp-new-password" class="form-label">លេខសម្ងាត់ថ្មី (យ៉ាងតិច ៦ ខ្ទង់/តួអក្សរ)</label>
+          <div class="input-with-btn">
+            <input type="password" id="cp-new-password" class="form-control" placeholder="បញ្ចូលលេខសម្ងាត់ថ្មី..." minlength="6" maxlength="128" required />
+            <button type="button" class="btn btn-ghost btn-sm cp-toggle-vis" data-toggle-pw="cp-new-password" aria-label="បង្ហាញ ឬលាក់">👁️</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="cp-confirm-password" class="form-label">បញ្ជាក់លេខសម្ងាត់ថ្មីម្ដងទៀត</label>
+          <div class="input-with-btn">
+            <input type="password" id="cp-confirm-password" class="form-control" placeholder="វាយលេខសម្ងាត់ថ្មីម្ដងទៀត..." minlength="6" maxlength="128" required />
+            <button type="button" class="btn btn-ghost btn-sm cp-toggle-vis" data-toggle-pw="cp-confirm-password" aria-label="បង្ហាញ ឬលាក់">👁️</button>
+          </div>
+        </div>
+        <p id="cp-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" id="btn-cp-cancel" class="btn btn-ghost btn-sm">បោះបង់</button>
+          <button type="submit" id="btn-cp-submit" class="btn btn-gold btn-sm">💾 រក្សាទុកលេខសម្ងាត់ថ្មី</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Custom Confirm Modal -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal-card">
@@ -1032,7 +1086,7 @@ export default {
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./admin.js?v=20261231h"></script>
+  <script src="./admin.js?v=20261231i"></script>
 </body>
 
 </html>

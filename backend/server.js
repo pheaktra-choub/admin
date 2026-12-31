@@ -65,6 +65,7 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin/messages/send": ["POST"],
   "/api/admin/downloads/free-stats": ["GET", "POST"],
   "/api/admin/settings": ["GET", "POST"],
+  "/api/admin/change-password": ["POST"],
   "/api/admin/commands": ["POST"],
   "/api/admin/telegram/webhook-info": ["GET", "POST"],
   "/api/admin/telegram/set-webhook": ["POST"],
@@ -158,14 +159,6 @@ function extractAdminSecret(req) {
   return "";
 }
 
-function requireAdmin(req, res, config, corsOrigin) {
-  if (!config.adminSecret || !safeTimingEqual(extractAdminSecret(req), config.adminSecret)) {
-    sendJson(res, 401, { ok: false, error: "Unauthorized admin secret" }, corsOrigin);
-    return false;
-  }
-  return true;
-}
-
 function formatDbUnavailableMessage(err) {
   const msg = String(err?.message || "Connection failed");
   if (/ENOTFOUND\s+db\.[a-z0-9]+\.supabase\.co/i.test(msg)) {
@@ -217,6 +210,23 @@ function createAdminServer(options = {}) {
         safeTimingEqual
       })
     : null;
+
+  function requireAdmin(req, res, cfg = config, origin = corsOriginFallback()) {
+    const candidate = extractAdminSecret(req);
+    const valid =
+      adminController && typeof adminController.verifyAdminSecret === "function"
+        ? adminController.verifyAdminSecret(candidate)
+        : Boolean(cfg.adminSecret && safeTimingEqual(candidate, cfg.adminSecret));
+    if (!valid) {
+      sendJson(res, 401, { ok: false, error: "Unauthorized admin secret" }, origin);
+      return false;
+    }
+    return true;
+  }
+
+  function corsOriginFallback() {
+    return config.allowedOrigin;
+  }
 
   let initError = storeConfigError;
   let initPromise = null;
@@ -557,6 +567,14 @@ function createAdminServer(options = {}) {
         const body = await parseJsonBody(req);
         const settings = await adminController.saveSettings(body.settings || body, "/api/admin/settings");
         sendJson(res, 200, { ok: true, settings }, corsOrigin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/admin/change-password") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = await parseJsonBody(req);
+        const out = await adminController.changeAdminPassword(body);
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
         return;
       }
 
