@@ -16,7 +16,8 @@ function createMockPgPool() {
     telegram_connects: new Map(),
     work_history: [],
     webhook_logs: [],
-    credit_ledger: []
+    credit_ledger: [],
+    direct_messages: []
   };
 
   const execSql = async (rawSql, params = []) => {
@@ -178,6 +179,55 @@ function createMockPgPool() {
     if (/^DELETE FROM webhook_logs /i.test(compact)) {
       tables.webhook_logs = tables.webhook_logs.slice(0, 30);
       return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT \* FROM direct_messages WHERE target_key = \$1 ORDER BY created_at ASC$/i.test(compact)) {
+      const rows = tables.direct_messages
+        .filter((m) => m.target_key === params[0])
+        .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+      return { rows, rowCount: rows.length };
+    }
+    if (/^SELECT \* FROM direct_messages ORDER BY created_at ASC$/i.test(compact)) {
+      const rows = [...tables.direct_messages].sort((a, b) =>
+        String(a.created_at).localeCompare(String(b.created_at))
+      );
+      return { rows, rowCount: rows.length };
+    }
+    if (/^INSERT INTO direct_messages /i.test(compact)) {
+      tables.direct_messages.push({
+        id: params[0],
+        target_key: params[1],
+        account_key: params[2],
+        session_id: params[3],
+        sender_role: params[4],
+        sender_name: params[5],
+        message: params[6],
+        read_by_user: Boolean(params[7]),
+        read_by_admin: Boolean(params[8]),
+        created_at: params[9]
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^UPDATE direct_messages SET read_by_admin = TRUE WHERE target_key = \$1/i.test(compact)) {
+      let count = 0;
+      for (const m of tables.direct_messages) {
+        if (m.target_key === params[0] && m.sender_role === "user" && !m.read_by_admin) {
+          m.read_by_admin = true;
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+    if (/^DELETE FROM direct_messages WHERE target_key = \$1 OR account_key = \$1$/i.test(compact)) {
+      const before = tables.direct_messages.length;
+      tables.direct_messages = tables.direct_messages.filter(
+        (m) => m.target_key !== params[0] && m.account_key !== params[0]
+      );
+      return { rows: [], rowCount: before - tables.direct_messages.length };
+    }
+    if (/^DELETE FROM direct_messages WHERE target_key = \$1$/i.test(compact)) {
+      const before = tables.direct_messages.length;
+      tables.direct_messages = tables.direct_messages.filter((m) => m.target_key !== params[0]);
+      return { rows: [], rowCount: before - tables.direct_messages.length };
     }
     throw new Error(`Unhandled SQL in admin test mock pool: ${compact}`);
   };
@@ -494,6 +544,59 @@ async function runTests() {
       assert.ok(adminJsText.includes("renderFreeDownloadsModal"));
       assert.ok(adminJsText.includes('secName !== "webhook"'));
       assert.ok(adminJsText.includes("stat-card-webhook"));
+
+      // 4g. Two-way Admin <-> User Live Chat (send message to user + read unread reply + UI checks)
+      const sendMsgResp = await fetch(`${baseUrl}/api/admin/messages/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({
+          targetKey: "0972002227",
+          message: "សួស្ដី! Admin បានពិនិត្យវិក្កយបត្ររបស់អ្នកហើយ"
+        })
+      }).then((r) => r.json());
+      assert.strictEqual(sendMsgResp.ok, true);
+      assert.strictEqual(sendMsgResp.entry.senderRole, "admin");
+      assert.strictEqual(sendMsgResp.entry.readByUser, false);
+
+      // Simulate user replying directly in shared PostgreSQL
+      await pgPool.query(
+        `INSERT INTO direct_messages (
+          id, target_key, account_key, session_id, sender_role, sender_name,
+          message, read_by_user, read_by_admin, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          "dm_user_reply_1",
+          "0972002227",
+          "0972002227",
+          "",
+          "user",
+          "តេស្ត វិក្កយបត្រ",
+          "បាទអរគុណ Admin!",
+          true,
+          false,
+          new Date(Date.now() + 1000).toISOString()
+        ]
+      );
+
+      const ovChat = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(ovChat.ok, true);
+      assert.strictEqual(ovChat.stats.unreadUserMessagesCount, 1);
+      assert.strictEqual(ovChat.stats.unreadMessageUsers[0].targetKey, "0972002227");
+
+      const threadResp = await fetch(`${baseUrl}/api/admin/messages?targetKey=0972002227&markRead=1`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(threadResp.ok, true);
+      assert.strictEqual(threadResp.messages.length, 2);
+      assert.strictEqual(threadResp.messages[1].message, "បាទអរគុណ Admin!");
+      assert.strictEqual(threadResp.stats.unreadUserMessagesCount, 0, "Fetching with markRead=1 clears unread count");
+
+      assert.ok(adminHtml.includes('id="user-chat-modal"'));
+      assert.ok(adminHtml.includes('id="chat-alert-banner"'));
+      assert.ok(adminJsText.includes("openUserChatModal"));
+      assert.ok(adminJsText.includes("data-chat-target"));
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check

@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Moul&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="./admin.css?v=20261231b" />
+  <link rel="stylesheet" href="./admin.css?v=20261231c" />
 </head>
 
 <body>
@@ -124,6 +124,19 @@
           <button type="button" id="btn-open-latest-receipt" class="btn btn-outline btn-sm hidden">🖼️ Load វិក្កយបត្រថ្មីៗ</button>
           <button type="button" id="btn-jump-orders-tab" class="btn btn-outline btn-sm">🧾 មើលបញ្ជី Order</button>
           <button type="button" id="btn-dismiss-alert-banner" class="btn btn-ghost btn-xs" aria-label="បិទដំណឹង" title="បិទដំណឹង">✕</button>
+        </div>
+      </div>
+
+      <!-- Incoming User Direct Chat Reply Banner -->
+      <div id="chat-alert-banner" class="receipt-alert-banner chat-alert-banner is-clickable hidden" role="region" aria-live="polite" aria-label="ដំណឹងសារតបពីអតិថិជន">
+        <div id="chat-alert-copy-trigger" class="receipt-alert-copy" role="button" tabindex="0"
+          title="ចុចដើម្បីបើកប្រអប់ឆាតតបអតិថិជនភ្លាមៗ">
+          <strong id="chat-alert-title">💬 មានសារតបថ្មីពីអតិថិជន!</strong>
+          <p id="chat-alert-desc" class="muted"></p>
+        </div>
+        <div class="receipt-alert-actions">
+          <button type="button" id="btn-alert-open-chat" class="btn btn-gold btn-sm">💬 បើកឆាតតប</button>
+          <button type="button" id="btn-dismiss-chat-banner" class="btn btn-ghost btn-xs" aria-label="បិទដំណឹងសារ" title="បិទដំណឹង">✕</button>
         </div>
       </div>
 
@@ -280,6 +293,9 @@
             </button>
             <button type="button" class="filter-pill" data-filter="unpurchased">
               ⚠️ Credit លើស / គ្មាន Order PAID <span class="count-chip" id="cnt-unpurchased">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="unread-msg">
+              💬 សារថ្មីពីអតិថិជន <span class="count-chip" id="cnt-unread-msg">0</span>
             </button>
           </div>
 
@@ -906,6 +922,40 @@ export default {
     </div>
   </div>
 
+  <!-- Admin <-> User Live Chat Modal (ផ្ញើសារទៅអេក្រង់អតិថិជន និងទទួលសារតបវិញ) -->
+  <div id="user-chat-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="user-chat-title">
+    <div class="modal-card user-chat-modal-card">
+      <div class="receipt-modal-head">
+        <div>
+          <h3 id="user-chat-title">💬 ផ្ញើសារផ្ទាល់ទៅអតិថិជន</h3>
+          <div id="user-chat-subtitle" class="muted" style="font-size:0.78rem; margin-top:2px;"></div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-refresh-user-chat" class="btn btn-outline btn-xs" title="ទាញសារថ្មី">🔄 ថ្មី</button>
+          <button type="button" id="btn-close-user-chat-modal" class="btn btn-ghost btn-xs" aria-label="បិទ">✕</button>
+        </div>
+      </div>
+
+      <div id="user-chat-meta" class="receipt-meta-grid"></div>
+
+      <div id="user-chat-messages" class="user-chat-messages">
+        <div class="muted">⏳ កំពុងផ្ទុកប្រវត្តិសារ...</div>
+      </div>
+
+      <div class="user-chat-quick-chips" id="user-chat-quick-chips">
+        <button type="button" class="quick-user-chip" data-quick-msg="សួស្ដី! តើអ្នកត្រូវការជំនួយអ្វីដែរ?">👋 សួស្ដី! ត្រូវការជំនួយ?</button>
+        <button type="button" class="quick-user-chip" data-quick-msg="Credit របស់អ្នកត្រូវបានបន្ថែមរួចរាល់ហើយ សូមទាញយកកាតគ្មាន Watermark បាន! ✅">💎 Credit បន្ថែមរួច ✅</button>
+        <button type="button" class="quick-user-chip" data-quick-msg="សូមផ្ញើរូបភាពវិក្កយបត្រ KHQR ដើម្បីឱ្យ Admin ផ្ទៀងផ្ទាត់ជូនភ្លាមៗ 🙏">🧾 សូមផ្ញើវិក្កយបត្រ</button>
+      </div>
+
+      <form id="user-chat-form" class="user-chat-form">
+        <textarea id="user-chat-input" class="form-control user-chat-input" rows="2" maxlength="1000"
+          placeholder="វាយសារផ្ញើទៅអេក្រង់អតិថិជន... (Enter ដើម្បីផ្ញើ)" required></textarea>
+        <button type="submit" id="btn-send-user-chat" class="btn btn-gold btn-sm">📤 ផ្ញើសារ</button>
+      </form>
+    </div>
+  </div>
+
   <!-- Custom Confirm Modal -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal-card">
@@ -921,7 +971,7 @@ export default {
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./admin.js?v=20261231b"></script>
+  <script src="./admin.js?v=20261231c"></script>
 </body>
 
 </html>

@@ -132,3 +132,19 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
 
 CREATE INDEX IF NOT EXISTS idx_credit_ledger_account_created ON credit_ledger (account_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_credit_ledger_order_id ON credit_ledger (order_id);
+
+CREATE TABLE IF NOT EXISTS direct_messages (
+  id TEXT PRIMARY KEY,
+  target_key TEXT NOT NULL,
+  account_key TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  sender_role TEXT NOT NULL DEFAULT 'admin',
+  sender_name TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  read_by_user BOOLEAN NOT NULL DEFAULT FALSE,
+  read_by_admin BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_direct_messages_target_created ON direct_messages (target_key, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_direct_messages_unread_admin ON direct_messages (sender_role, read_by_admin, created_at DESC);

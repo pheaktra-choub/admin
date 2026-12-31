@@ -78,6 +78,7 @@ function createEmptyCache() {
     orders: {},
     accounts: {},
     creditLedger: [],
+    directMessages: [],
     sessions: {},
     authSessions: {},
     telegramConnects: {},
@@ -249,6 +250,32 @@ function rowToWebhookLog(row) {
     ok: Boolean(row.ok),
     status: row.status || "ERROR",
     detail: row.detail || ""
+  };
+}
+
+function normalizeDirectMessageTarget(raw) {
+  const str = String(raw || "").trim();
+  if (!str) return "";
+  if (str.startsWith("session:")) {
+    const sid = str.slice("session:".length).trim().slice(0, 80);
+    return sid ? `session:${sid}` : "";
+  }
+  return normalizeAccountKey(str);
+}
+
+function rowToDirectMessage(row) {
+  if (!row || !row.id) return null;
+  return {
+    id: String(row.id),
+    targetKey: String(row.target_key || ""),
+    accountKey: String(row.account_key || ""),
+    sessionId: String(row.session_id || ""),
+    senderRole: row.sender_role === "user" ? "user" : "admin",
+    senderName: String(row.sender_name || ""),
+    message: String(row.message || ""),
+    readByUser: Boolean(row.read_by_user),
+    readByAdmin: Boolean(row.read_by_admin),
+    createdAt: String(row.created_at || "")
   };
 }
 
@@ -440,12 +467,21 @@ class OrderStore {
     return cache.metrics;
   }
 
+  async refreshDirectMessages() {
+    const res = await this._pool
+      .query("SELECT * FROM direct_messages ORDER BY created_at ASC")
+      .catch(() => ({ rows: [] }));
+    const cache = this._ensureCache();
+    cache.directMessages = (res.rows || []).map(rowToDirectMessage).filter(Boolean);
+    return cache.directMessages;
+  }
+
   async refresh() {
     const nowMs = Date.now();
     await this._pool.query("DELETE FROM auth_sessions WHERE expires_at_ms <= $1", [nowMs]);
     await this._pool.query("DELETE FROM telegram_connects WHERE expires_at_ms <= $1", [nowMs]);
 
-    const [metaRes, accRes, ordRes, sessRes, authSessRes, tgRes, histRes, logRes, ledgerRes] = await Promise.all([
+    const [metaRes, accRes, ordRes, sessRes, authSessRes, tgRes, histRes, logRes, ledgerRes, msgRes] = await Promise.all([
       this._pool.query("SELECT key, value FROM app_meta"),
       this._pool.query("SELECT * FROM accounts"),
       this._pool.query("SELECT * FROM orders"),
@@ -454,7 +490,8 @@ class OrderStore {
       this._pool.query("SELECT * FROM telegram_connects WHERE expires_at_ms > $1", [nowMs]),
       this._pool.query("SELECT * FROM work_history ORDER BY updated_at DESC, created_at DESC"),
       this._pool.query("SELECT * FROM webhook_logs ORDER BY created_at DESC, timestamp DESC LIMIT 30"),
-      this._pool.query("SELECT * FROM credit_ledger ORDER BY created_at DESC LIMIT 1000").catch(() => ({ rows: [] }))
+      this._pool.query("SELECT * FROM credit_ledger ORDER BY created_at DESC LIMIT 1000").catch(() => ({ rows: [] })),
+      this._pool.query("SELECT * FROM direct_messages ORDER BY created_at ASC").catch(() => ({ rows: [] }))
     ]);
 
     const nextCache = createEmptyCache();
@@ -502,6 +539,7 @@ class OrderStore {
 
     nextCache.workHistory = (histRes.rows || []).map(rowToWorkHistory).filter(Boolean);
     nextCache.webhookLogs = (logRes.rows || []).map(rowToWebhookLog).filter(Boolean);
+    nextCache.directMessages = (msgRes.rows || []).map(rowToDirectMessage).filter(Boolean);
 
     this._cache = nextCache;
     return this._cache;
@@ -791,8 +829,12 @@ class OrderStore {
         }
         await this._withTransaction(async (client) => {
           await client.query("DELETE FROM presence_sessions WHERE session_id = $1", [sid]);
+          await client.query("DELETE FROM direct_messages WHERE target_key = $1", [raw]).catch(() => {});
         });
         if (data.sessions) delete data.sessions[sid];
+        if (Array.isArray(data.directMessages)) {
+          data.directMessages = data.directMessages.filter((m) => m && m.targetKey !== raw);
+        }
         return { deleted: true, kind: "guest_session", id: raw, sessionId: sid };
       }
 
@@ -836,9 +878,15 @@ class OrderStore {
         await client.query("DELETE FROM telegram_connects WHERE phone = $1", [key]);
         await client.query("DELETE FROM work_history WHERE user_id = $1", [key]);
         await client.query("DELETE FROM credit_ledger WHERE account_key = $1", [key]);
+        await client.query("DELETE FROM direct_messages WHERE target_key = $1 OR account_key = $1", [key]).catch(() => {});
       });
 
       if (data.accounts) delete data.accounts[key];
+      if (Array.isArray(data.directMessages)) {
+        data.directMessages = data.directMessages.filter(
+          (m) => m && m.targetKey !== key && normalizeAccountKey(m.accountKey) !== key
+        );
+      }
       if (data.authSessions) {
         for (const [sid, sess] of Object.entries(data.authSessions)) {
           if (sess && normalizeAccountKey(sess.userId) === key) delete data.authSessions[sid];
@@ -1171,6 +1219,32 @@ class OrderStore {
       entry.lastSeenAt = pickLaterIso(entry.lastSeenAt, sess.lastSeenAt || "");
     }
 
+    const msgStatsMap = new Map();
+    for (const m of Array.isArray(data.directMessages) ? data.directMessages : []) {
+      if (!m || !m.targetKey) continue;
+      const tKey = String(m.targetKey);
+      let stat = msgStatsMap.get(tKey);
+      if (!stat) {
+        stat = {
+          unreadUserMessagesCount: 0,
+          totalMessagesCount: 0,
+          lastMessagePreview: "",
+          lastMessageAt: "",
+          lastMessageSenderRole: ""
+        };
+        msgStatsMap.set(tKey, stat);
+      }
+      stat.totalMessagesCount += 1;
+      if (m.senderRole === "user" && !m.readByAdmin) {
+        stat.unreadUserMessagesCount += 1;
+      }
+      if (!stat.lastMessageAt || String(m.createdAt || "") >= stat.lastMessageAt) {
+        stat.lastMessageAt = String(m.createdAt || "");
+        stat.lastMessagePreview = String(m.message || "").slice(0, 140);
+        stat.lastMessageSenderRole = m.senderRole || "";
+      }
+    }
+
     const users = Array.from(userMap.values())
       .map((u) => {
         const usedCredits = Math.max(0, Number(u.usedCredits) || 0);
@@ -1184,6 +1258,13 @@ class OrderStore {
           link: u.telegramLink || "",
           fallbackRaw: u.telegram || ""
         });
+        const msgStat = msgStatsMap.get(u.id) || {
+          unreadUserMessagesCount: 0,
+          totalMessagesCount: 0,
+          lastMessagePreview: "",
+          lastMessageAt: "",
+          lastMessageSenderRole: ""
+        };
         let tierLabel = "ប្រើឥតគិតថ្លៃ (Free)";
         if (isExhausted) {
           tierLabel = u.isPaid ? "ប្រើអស់ Credit (KHQR)" : "ប្រើអស់ Credit (គ្មាន KHQR)";
@@ -1205,10 +1286,18 @@ class OrderStore {
           telegramUsername: tg.telegramUsername || u.telegramUsername || "",
           telegramLink: tg.telegramLink || u.telegramLink || "",
           isFreeUser,
-          tierLabel
+          tierLabel,
+          unreadUserMessagesCount: msgStat.unreadUserMessagesCount,
+          totalMessagesCount: msgStat.totalMessagesCount,
+          lastMessagePreview: msgStat.lastMessagePreview,
+          lastMessageAt: msgStat.lastMessageAt,
+          lastMessageSenderRole: msgStat.lastMessageSenderRole
         };
       })
       .sort((a, b) => {
+        if (a.unreadUserMessagesCount !== b.unreadUserMessagesCount) {
+          return b.unreadUserMessagesCount - a.unreadUserMessagesCount;
+        }
         if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
         return (Date.parse(b.lastSeenAt || "") || 0) - (Date.parse(a.lastSeenAt || "") || 0);
       });
@@ -1216,6 +1305,18 @@ class OrderStore {
     const freeStats = this.getFreeDownloadStats();
     const totalCredits = users.reduce((sum, u) => sum + u.credits, 0);
     const totalUsedCredits = users.reduce((sum, u) => sum + u.usedCredits, 0);
+    const unreadMessageUsers = users
+      .filter((u) => u.unreadUserMessagesCount > 0)
+      .sort((a, b) => String(b.lastMessageAt || "").localeCompare(String(a.lastMessageAt || "")))
+      .slice(0, 10)
+      .map((u) => ({
+        targetKey: u.id,
+        name: u.name,
+        phone: u.phone,
+        unreadCount: u.unreadUserMessagesCount,
+        lastMessagePreview: u.lastMessagePreview,
+        lastMessageAt: u.lastMessageAt
+      }));
     const stats = {
       totalUsers: users.length,
       onlineUsersCount: users.filter((u) => u.isOnline).length,
@@ -1231,7 +1332,9 @@ class OrderStore {
       totalOrders: orders.length,
       paidOrdersCount: orders.filter((o) => o && o.paymentStatus === "PAID").length,
       totalFreeDownloads: freeStats.totalFreeDownloads,
-      lastFreeDownloadAt: freeStats.lastFreeDownloadAt
+      lastFreeDownloadAt: freeStats.lastFreeDownloadAt,
+      unreadUserMessagesCount: users.reduce((sum, u) => sum + u.unreadUserMessagesCount, 0),
+      unreadMessageUsers
     };
 
     return { users, stats };
@@ -1246,6 +1349,7 @@ class OrderStore {
       if (filter === "paid" && u.isFreeUser) return false;
       if (filter === "exhausted" && !u.isExhausted) return false;
       if (filter === "unpurchased" && !u.hasUnpurchasedCredits) return false;
+      if (filter === "unread-msg" && !(Number(u.unreadUserMessagesCount || 0) > 0)) return false;
       if (!q) return true;
       return (
         String(u.name || "").toLowerCase().includes(q) ||
@@ -2091,6 +2195,90 @@ class OrderStore {
         lastFreeDownloadAt: nextMetrics.lastFreeDownloadAt,
         recentFreeDownloads: nextMetrics.recentFreeDownloads
       };
+    });
+  }
+
+  async getDirectMessagesThread(targetKey, { limit = 150, markReadByAdmin = false } = {}) {
+    const key = normalizeDirectMessageTarget(targetKey);
+    if (!key) {
+      const err = new Error("targetKey is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    const cap = Math.min(300, Math.max(1, Number(limit) || 150));
+    const res = await this._pool
+      .query("SELECT * FROM direct_messages WHERE target_key = $1 ORDER BY created_at ASC", [key])
+      .catch(() => ({ rows: [] }));
+    let messages = (res.rows || []).map(rowToDirectMessage).filter(Boolean);
+    if (markReadByAdmin) {
+      await this._pool
+        .query("UPDATE direct_messages SET read_by_admin = TRUE WHERE target_key = $1 AND sender_role = 'user' AND read_by_admin = FALSE", [key])
+        .catch(() => {});
+      messages = messages.map((m) => (m.senderRole === "user" ? { ...m, readByAdmin: true } : m));
+      const data = this._ensureCache();
+      if (Array.isArray(data.directMessages)) {
+        data.directMessages = data.directMessages.map((m) =>
+          m && m.targetKey === key && m.senderRole === "user" ? { ...m, readByAdmin: true } : m
+        );
+      }
+    }
+    const unreadFromUserCount = messages.filter((m) => m.senderRole === "user" && !m.readByAdmin).length;
+    return {
+      targetKey: key,
+      messages: messages.slice(-cap),
+      unreadFromUserCount
+    };
+  }
+
+  async sendAdminDirectMessage({ targetKey, message, senderName = "អ្នកគ្រប់គ្រង (Admin)" } = {}) {
+    const key = normalizeDirectMessageTarget(targetKey);
+    const cleanMsg = String(message || "").trim().slice(0, 1000);
+    if (!key) {
+      const err = new Error("targetKey is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!cleanMsg) {
+      const err = new Error("message is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    return this._enqueue(async () => {
+      const data = this._ensureCache();
+      if (!Array.isArray(data.directMessages)) data.directMessages = [];
+      const nowIso = new Date().toISOString();
+      const row = {
+        id: `dm_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
+        targetKey: key,
+        accountKey: key.startsWith("session:") ? "" : key,
+        sessionId: key.startsWith("session:") ? key.slice("session:".length) : "",
+        senderRole: "admin",
+        senderName: String(senderName || "អ្នកគ្រប់គ្រង (Admin)").trim().slice(0, 120) || "អ្នកគ្រប់គ្រង (Admin)",
+        message: cleanMsg,
+        readByUser: false,
+        readByAdmin: true,
+        createdAt: nowIso
+      };
+      await this._pool.query(
+        `INSERT INTO direct_messages (
+          id, target_key, account_key, session_id, sender_role, sender_name,
+          message, read_by_user, read_by_admin, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          row.id,
+          row.targetKey,
+          row.accountKey,
+          row.sessionId,
+          row.senderRole,
+          row.senderName,
+          row.message,
+          row.readByUser,
+          row.readByAdmin,
+          row.createdAt
+        ]
+      );
+      data.directMessages.push(row);
+      return row;
     });
   }
 

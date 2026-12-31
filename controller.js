@@ -708,6 +708,52 @@ function createAdminController({
     };
   }
 
+  async function getUserMessages(targetKey = "", { markRead = true, limit = 150 } = {}) {
+    const cleanTarget = String(targetKey || "").trim();
+    if (!cleanTarget) {
+      const err = new Error("targetKey is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    const thread =
+      typeof store.getDirectMessagesThread === "function"
+        ? await store.getDirectMessagesThread(cleanTarget, { limit, markReadByAdmin: markRead })
+        : { targetKey: cleanTarget, messages: [], unreadFromUserCount: 0 };
+    const summary = store.getAdminUsersSummary();
+    const summaryUser =
+      summary.users.find((u) => u.id === thread.targetKey || u.phone === thread.targetKey) || null;
+    return {
+      targetKey: thread.targetKey,
+      messages: thread.messages,
+      unreadFromUserCount: thread.unreadFromUserCount,
+      summaryUser,
+      stats: summary.stats
+    };
+  }
+
+  async function sendDirectMessageToUser(body = {}) {
+    const targetKey = String(body.targetKey || body.accountId || body.phone || body.id || "").trim();
+    const message = String(body.message || body.text || "").trim();
+    const senderName = String(body.senderName || "អ្នកគ្រប់គ្រង (Admin)").trim();
+    if (!targetKey) {
+      const err = new Error("targetKey is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!message) {
+      const err = new Error("message is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    const sent = await store.sendAdminDirectMessage({ targetKey, message, senderName });
+    const summary = store.getAdminUsersSummary();
+    return {
+      targetKey: sent.targetKey,
+      entry: sent,
+      stats: summary.stats
+    };
+  }
+
   async function notifyPaidConfirmation(order, khqrResult, chatIdOverride = "") {
     if (!config.telegramBotToken) return { sent: false, reason: "missing-token" };
     const targetChat = String(chatIdOverride || config.telegramChatId || "").trim();
@@ -1409,9 +1455,15 @@ function createAdminController({
       if (!process.env.VERCEL && typeof store.refreshMetaOnly === "function") {
         await store.refreshMetaOnly();
       }
+      if (!process.env.VERCEL && typeof store.refreshDirectMessages === "function") {
+        await store.refreshDirectMessages();
+      }
       return { statusCode: 200, body: { ok: true, action, ...getOverview(filter, query) } };
     }
     if (action === "get_users") {
+      if (!process.env.VERCEL && typeof store.refreshDirectMessages === "function") {
+        await store.refreshDirectMessages();
+      }
       return { statusCode: 200, body: { ok: true, action, ...getUsers(filter, query) } };
     }
     if (action === "get_free_download_stats") {
@@ -1428,6 +1480,13 @@ function createAdminController({
       const limit = Number(body.limit) || 150;
       return { statusCode: 200, body: { ok: true, action, ...getUserCreditHistory(phone, limit) } };
     }
+    if (action === "get_user_messages") {
+      const targetKey = String(body.targetKey || body.accountId || body.phone || "").trim();
+      const limit = Number(body.limit) || 150;
+      const markRead = body.markRead !== false;
+      const out = await getUserMessages(targetKey, { markRead, limit });
+      return { statusCode: 200, body: { ok: true, action, ...out } };
+    }
     if (method === "GET" && action === "get_webhook_info") {
       return { statusCode: 200, body: { ok: true, action, ...(await getWebhookInfo()) } };
     }
@@ -1437,6 +1496,11 @@ function createAdminController({
         headers: { Allow: "POST, OPTIONS" },
         body: { ok: false, error: `Action '${action}' requires POST method` }
       };
+    }
+
+    if (action === "send_user_message") {
+      const out = await sendDirectMessageToUser(body);
+      return { statusCode: 200, body: { ok: true, action, ...out } };
     }
 
     if (action === "save_settings" || action === "update_settings") {
@@ -1901,6 +1965,8 @@ function createAdminController({
     getOrderReceipt,
     getUsers,
     getUserCreditHistory,
+    getUserMessages,
+    sendDirectMessageToUser,
     getFreeDownloadStats,
     grantAccountCredits,
     clearAccountCredits,

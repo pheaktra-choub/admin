@@ -59,6 +59,8 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin/users": ["GET", "POST"],
   "/api/admin/users/delete": ["POST"],
   "/api/admin/credits/history": ["GET", "POST"],
+  "/api/admin/messages": ["GET", "POST"],
+  "/api/admin/messages/send": ["POST"],
   "/api/admin/downloads/free-stats": ["GET", "POST"],
   "/api/admin/settings": ["GET", "POST"],
   "/api/admin/commands": ["POST"],
@@ -454,6 +456,9 @@ function createAdminServer(options = {}) {
         if (!process.env.VERCEL && store && typeof store.refreshMetaOnly === "function") {
           await store.refreshMetaOnly();
         }
+        if (!process.env.VERCEL && store && typeof store.refreshDirectMessages === "function") {
+          await store.refreshDirectMessages();
+        }
         const body = req.method === "POST" ? await parseJsonBody(req) : {};
         const filterVal = String(body.filter || urlObj.searchParams.get("filter") || "all").trim();
         const qVal = String(body.q || urlObj.searchParams.get("q") || "").trim();
@@ -486,6 +491,28 @@ function createAdminServer(options = {}) {
         const phone = String(body.phone || urlObj.searchParams.get("phone") || "").trim();
         const limit = Number(body.limit || urlObj.searchParams.get("limit") || 150) || 150;
         const out = adminController.getUserCreditHistory(phone, limit);
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
+        return;
+      }
+
+      if ((req.method === "GET" || req.method === "POST") && pathname === "/api/admin/messages") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = req.method === "POST" ? await parseJsonBody(req) : {};
+        const targetKey = String(
+          body.targetKey || body.accountId || body.phone || urlObj.searchParams.get("targetKey") || urlObj.searchParams.get("phone") || ""
+        ).trim();
+        const limit = Number(body.limit || urlObj.searchParams.get("limit") || 150) || 150;
+        const markReadParam = urlObj.searchParams.get("markRead");
+        const markRead = body.markRead !== undefined ? Boolean(body.markRead) : markReadParam !== "0" && markReadParam !== "false";
+        const out = await adminController.getUserMessages(targetKey, { markRead, limit });
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/admin/messages/send") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        const body = await parseJsonBody(req);
+        const out = await adminController.sendDirectMessageToUser(body);
         sendJson(res, 200, { ok: true, ...out }, corsOrigin);
         return;
       }

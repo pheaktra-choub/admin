@@ -45,7 +45,13 @@
     latestPendingReceiptOrderId: "",
     activeReceiptOrderId: "",
     activeCreditOrderId: "",
-    freeDownloadsModalQuery: ""
+    freeDownloadsModalQuery: "",
+    activeChatTargetKey: "",
+    activeChatMessages: [],
+    userChatPollTimer: null,
+    knownUnreadMsgSignature: null,
+    dismissedChatAlertKey: "",
+    latestUnreadChatTargetKey: ""
   };
 
   const $ = (id) => document.getElementById(id);
@@ -243,6 +249,8 @@
 
   function lockToAuthGate(errorMsg = "") {
     stopAutoRefresh();
+    stopUserChatPoll();
+    closeUserChatModal();
     state.secret = "";
     saveStoredSecret("", false);
     $("admin-dashboard").classList.add("hidden");
@@ -535,6 +543,24 @@
       state.knownOrderIds = currentOrderIds;
       state.knownReceiptOrderIds = currentReceiptIds;
 
+      const unreadUsersList = Array.isArray(state.stats?.unreadMessageUsers)
+        ? state.stats.unreadMessageUsers
+        : [];
+      const unreadSig = unreadUsersList
+        .map((u) => `${u.targetKey}:${u.unreadCount}:${u.lastMessageAt}`)
+        .join("|");
+      if (state.knownUnreadMsgSignature !== null && unreadUsersList.length > 0 && unreadSig !== state.knownUnreadMsgSignature) {
+        const topChatUser = unreadUsersList[0];
+        if (topChatUser && state.activeChatTargetKey !== topChatUser.targetKey) {
+          state.dismissedChatAlertKey = "";
+          const preview = topChatUser.lastMessagePreview ? `: "${topChatUser.lastMessagePreview.slice(0, 60)}"` : "";
+          showToast(`💬 សារថ្មីពី ${topChatUser.name}${preview} — ចុចដើម្បីតប`, "success", {
+            onClick: () => openUserChatModal(topChatUser.targetKey)
+          });
+        }
+      }
+      state.knownUnreadMsgSignature = unreadSig;
+
       if (state.filter !== "all" || state.query.trim()) {
         const qs = new URLSearchParams({ filter: state.filter, q: state.query.trim() });
         const filtered = await apiRequest(`/api/admin/users?${qs.toString()}`);
@@ -548,7 +574,11 @@
       if ($("free-downloads-modal") && !$("free-downloads-modal").classList.contains("hidden")) {
         renderFreeDownloadsModal();
       }
+      if ($("user-chat-modal") && !$("user-chat-modal").classList.contains("hidden") && state.activeChatTargetKey) {
+        refreshActiveUserChat({ silent: true, markRead: true });
+      }
       renderReceiptNotifications();
+      renderChatNotifications();
       renderFilterCounts();
       renderUsersTableSafely();
       renderWebhookLogs();
@@ -648,6 +678,10 @@
     }
     if ($("cnt-unpurchased")) {
       $("cnt-unpurchased").textContent = s.unpurchasedCreditUsersCount ?? all.filter((u) => u.hasUnpurchasedCredits).length;
+    }
+    if ($("cnt-unread-msg")) {
+      const unreadUsers = all.filter((u) => Number(u.unreadUserMessagesCount || 0) > 0).length;
+      $("cnt-unread-msg").textContent = Array.isArray(s.unreadMessageUsers) ? s.unreadMessageUsers.length : unreadUsers;
     }
   }
 
@@ -751,15 +785,22 @@
           : "";
 
         let grantBoxHtml = "";
+        const targetIdEsc = escapeHtml(u.id);
+        const unreadMsgCount = Math.max(0, Number(u.unreadUserMessagesCount || 0));
+        const totalMsgCount = Math.max(0, Number(u.totalMessagesCount || 0));
+        const chatBtnLabel = unreadMsgCount > 0 ? `💬 សារថ្មី (${unreadMsgCount})` : "💬 ផ្ញើសារ";
+        const chatBtnCls = unreadMsgCount > 0 ? "preset-btn is-chat has-unread" : "preset-btn is-chat";
+
         if (u.phone) {
           const draft = state.drafts.get(u.phone) || { amount: "", note: "" };
           const clearDisabled = remainCredits <= 0 ? ' disabled title="គ្មាន Credit នៅសល់សម្រាប់លុបទេ"' : ' title="លុប Credit នៅសល់ទៅ 0"';
           grantBoxHtml = `
             <div class="direct-credit-box">
               <div class="direct-presets">
+                <button type="button" class="${chatBtnCls}" data-chat-btn-target="${targetIdEsc}" title="ផ្ញើសារទៅអេក្រង់អតិថិជន">${chatBtnLabel}</button>
                 <button type="button" class="preset-btn" data-fill-phone="${phoneStr}" title="បញ្ចូលទៅប្រអប់កំណត់លម្អិតខាងលើ">⚙️ កំណត់</button>
                 <button type="button" class="preset-btn is-warn" data-clear-credit-phone="${phoneStr}"${clearDisabled}>🗑️ លុប Credit</button>
-                <button type="button" class="preset-btn is-danger" data-delete-account-id="${escapeHtml(u.id)}" title="លុបគណនីនេះចេញពីប្រព័ន្ធ">🗑️ លុប Account</button>
+                <button type="button" class="preset-btn is-danger" data-delete-account-id="${targetIdEsc}" title="លុបគណនីនេះចេញពីប្រព័ន្ធ">🗑️ លុប Account</button>
               </div>
               <div class="direct-input-row">
                 <input type="number" class="form-control inline-credit-input" value="${escapeHtml(draft.amount)}" placeholder="ចំនួន..." min="-1000" max="10000" step="1" aria-label="ចំនួន Credit សម្រាប់ ${phoneStr}" />
@@ -773,17 +814,26 @@
             <div class="direct-credit-box">
               <span class="muted">ភ្ញៀវ (មិនទាន់ចុះឈ្មោះលេខទូរស័ព្ទ)</span>
               <div class="direct-presets">
+                <button type="button" class="${chatBtnCls}" data-chat-btn-target="${targetIdEsc}" title="ផ្ញើសារទៅអេក្រង់ភ្ញៀវនេះ">${chatBtnLabel}</button>
                 <button type="button" class="btn btn-ghost btn-xs focus-manual-grant">បញ្ចូលលេខទូរស័ព្ទផ្ទាល់</button>
-                <button type="button" class="preset-btn is-danger" data-delete-account-id="${escapeHtml(u.id)}" title="លុប Session ភ្ញៀវនេះ">🗑️ លុប Account</button>
+                <button type="button" class="preset-btn is-danger" data-delete-account-id="${targetIdEsc}" title="លុប Session ភ្ញៀវនេះ">🗑️ លុប Account</button>
               </div>
             </div>
           `;
         }
 
+        const chatHintHtml =
+          unreadMsgCount > 0
+            ? `<div class="user-chat-unread-pill">💬 សារថ្មី ${unreadMsgCount}${u.lastMessagePreview ? ` • "${escapeHtml(u.lastMessagePreview.slice(0, 32))}"` : ""}</div>`
+            : totalMsgCount > 0 && u.lastMessagePreview
+              ? `<div class="user-chat-hint">💬 ${escapeHtml(u.lastMessagePreview.slice(0, 36))}</div>`
+              : `<div class="user-chat-hint">💬 ចុចលើឈ្មោះដើម្បីផ្ញើសារ</div>`;
+
         return `
-          <tr data-phone="${phoneStr}">
+          <tr data-phone="${phoneStr}" data-target-key="${targetIdEsc}">
             <td class="td-user" data-label="ឈ្មោះ &amp; គណនី">
-              <div class="user-cell">
+              <div class="user-cell user-cell-clickable" data-chat-target="${targetIdEsc}" role="button" tabindex="0"
+                title="ចុចលើគណនីនេះ ដើម្បីផ្ញើសារទៅអេក្រង់របស់ ${escapeHtml(displayName)}">
                 <div class="user-avatar ${u.isOnline ? "is-online" : ""}">${initial}</div>
                 <div class="user-cell-body">
                   <div class="user-name">${escapeHtml(displayName)}</div>
@@ -791,6 +841,7 @@
                     <div class="user-phone-row">${phoneStr ? `📞 ${phoneStr}` : "👤 Guest Session"}</div>
                     <div class="user-telegram-row">${tgLinkHtml}</div>
                   </div>
+                  ${chatHintHtml}
                 </div>
               </div>
             </td>
@@ -927,6 +978,34 @@
     if (state.lastWebhookLogsHtml !== nextHtml) {
       state.lastWebhookLogsHtml = nextHtml;
       tbody.innerHTML = nextHtml;
+    }
+  }
+
+  function renderChatNotifications() {
+    const banner = $("chat-alert-banner");
+    const titleEl = $("chat-alert-title");
+    const descEl = $("chat-alert-desc");
+    const unreadUsers = Array.isArray(state.stats?.unreadMessageUsers)
+      ? state.stats.unreadMessageUsers
+      : [];
+    const candidate = unreadUsers[0] || null;
+    state.latestUnreadChatTargetKey = candidate ? String(candidate.targetKey || "") : "";
+    const totalUnread = Number(state.stats?.unreadUserMessagesCount || 0);
+    const isDismissed = Boolean(candidate && state.dismissedChatAlertKey === candidate.targetKey);
+    const show = Boolean(candidate && totalUnread > 0 && !isDismissed);
+
+    if (banner) {
+      banner.classList.toggle("hidden", !show);
+    }
+    if (show && candidate) {
+      const phonePart = candidate.phone ? ` (${candidate.phone})` : "";
+      const timePart = candidate.lastMessageAt ? ` • ${formatRelativeTime(candidate.lastMessageAt)}` : "";
+      if (titleEl) {
+        titleEl.textContent = `💬 មានសារតបថ្មីពីអតិថិជន (${totalUnread} សារមិនទាន់អាន)`;
+      }
+      if (descEl) {
+        descEl.textContent = `${candidate.name}${phonePart}${timePart}៖ "${candidate.lastMessagePreview || ""}" — ចុចដើម្បីបើកឆាតតប!`;
+      }
     }
   }
 
@@ -1671,6 +1750,189 @@
     await refreshFreeDownloadStatsOnly({ silent: false });
   }
 
+  function stopUserChatPoll() {
+    if (state.userChatPollTimer) {
+      clearInterval(state.userChatPollTimer);
+      state.userChatPollTimer = null;
+    }
+  }
+
+  function startUserChatPoll() {
+    stopUserChatPoll();
+    if (!state.activeChatTargetKey) return;
+    state.userChatPollTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (!$("user-chat-modal") || $("user-chat-modal").classList.contains("hidden")) {
+        stopUserChatPoll();
+        return;
+      }
+      refreshActiveUserChat({ silent: true, markRead: true });
+    }, 3500);
+  }
+
+  function closeUserChatModal() {
+    stopUserChatPoll();
+    state.activeChatTargetKey = "";
+    state.activeChatMessages = [];
+    $("user-chat-modal")?.classList.add("hidden");
+  }
+
+  function renderUserChatMessages(messages, summaryUser) {
+    const listEl = $("user-chat-messages");
+    const metaEl = $("user-chat-meta");
+    const titleEl = $("user-chat-title");
+    const subEl = $("user-chat-subtitle");
+    const u =
+      summaryUser ||
+      (state.allUsersCache || []).find((row) => row.id === state.activeChatTargetKey || row.phone === state.activeChatTargetKey) ||
+      null;
+    const displayName = u?.name || state.activeChatTargetKey;
+    const phoneLabel = u?.phone || (state.activeChatTargetKey.startsWith("session:") ? "Guest Session" : state.activeChatTargetKey);
+
+    if (titleEl) {
+      titleEl.textContent = `💬 ផ្ញើសារទៅ ${displayName}`;
+    }
+    if (subEl) {
+      subEl.textContent = u?.isOnline
+        ? `🟢 កំពុង Online (${VIEW_LABELS[u.currentView] || u.currentView || "ក្នុងកម្មវិធី"}) — សារនឹងលោតលើអេក្រង់ភ្លាមៗ`
+        : `⚪ Offline (${u?.lastSeenAt ? formatRelativeTime(u.lastSeenAt) : "-"}) — សារនឹងលោតពេលគាត់បើកកម្មវិធី`;
+    }
+    if (metaEl) {
+      metaEl.innerHTML = `
+        <div><span>អតិថិជន</span><strong>${escapeHtml(displayName)}</strong></div>
+        <div><span>លេខទូរស័ព្ទ / ID</span><strong>${escapeHtml(phoneLabel)}</strong></div>
+        <div><span>Credit នៅសល់</span><strong>💎 ${Number(u?.credits || 0).toLocaleString()} Credit</strong></div>
+        <div><span>ស្ថានភាព</span><strong>${u?.isOnline ? "🟢 កំពុងបើកកម្មវិធី" : "⚪ មិនទាន់បើក"}</strong></div>
+      `;
+    }
+
+    if (!listEl) return;
+    const list = Array.isArray(messages) ? messages : [];
+    if (!list.length) {
+      listEl.innerHTML = `<div class="muted">មិនទាន់មានប្រវត្តិសារជាមួយគណនីនេះទេ។ វាយសារខាងក្រោមដើម្បីបង្ហាញលើអេក្រង់របស់គាត់!</div>`;
+      return;
+    }
+
+    const wasNearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 60;
+    const html = list
+      .map((m) => {
+        const isAdmin = m.senderRole !== "user";
+        const cls = isAdmin ? "is-admin" : "is-user";
+        const who = isAdmin ? "🛡️ Admin" : `👤 ${m.senderName || displayName}`;
+        const readTag = isAdmin ? (m.readByUser ? " • ✓ បានអាន" : " • ⏳ កំពុងផ្ញើ") : "";
+        const timeStr = m.createdAt ? formatRelativeTime(m.createdAt) : "";
+        return `
+          <div class="chat-bubble-row ${cls}">
+            <div class="chat-bubble">${escapeHtml(m.message)}</div>
+            <div class="chat-bubble-meta">${escapeHtml(who)}${timeStr ? ` • ${escapeHtml(timeStr)}` : ""}${readTag}</div>
+          </div>
+        `;
+      })
+      .join("");
+    if (listEl.dataset.lastHtml !== html) {
+      listEl.dataset.lastHtml = html;
+      listEl.innerHTML = html;
+      if (wasNearBottom || list.length <= 8) {
+        listEl.scrollTop = listEl.scrollHeight;
+      }
+    }
+  }
+
+  async function refreshActiveUserChat({ silent = false, markRead = true } = {}) {
+    const targetKey = state.activeChatTargetKey;
+    if (!targetKey) return;
+    const btn = $("btn-refresh-user-chat");
+    if (!silent && btn) btn.disabled = true;
+    try {
+      const qs = new URLSearchParams({
+        targetKey,
+        markRead: markRead ? "1" : "0"
+      });
+      const res = await apiRequest(`/api/admin/messages?${qs.toString()}`);
+      if (state.activeChatTargetKey !== targetKey) return;
+      state.activeChatMessages = Array.isArray(res.messages) ? res.messages : [];
+      if (res.stats) {
+        state.stats = res.stats;
+        renderChatNotifications();
+        renderFilterCounts();
+      }
+      renderUserChatMessages(state.activeChatMessages, res.summaryUser);
+      if (markRead) {
+        // Clear unread badge on cached row immediately
+        (state.allUsersCache || []).forEach((u) => {
+          if (u && (u.id === targetKey || u.phone === targetKey)) {
+            u.unreadUserMessagesCount = 0;
+          }
+        });
+        renderUsersTableSafely();
+      }
+    } catch (err) {
+      if (!silent && err.status !== 401) {
+        showToast(`❌ ទាញប្រវត្តិសារបរាជ័យ៖ ${err.message}`, "error");
+      }
+    } finally {
+      if (!silent && btn) btn.disabled = false;
+    }
+  }
+
+  async function openUserChatModal(targetKey) {
+    const cleanKey = String(targetKey || "").trim();
+    if (!cleanKey) return;
+    const modal = $("user-chat-modal");
+    if (!modal) return;
+    state.activeChatTargetKey = cleanKey;
+    state.activeChatMessages = [];
+    if ($("user-chat-messages")) {
+      $("user-chat-messages").dataset.lastHtml = "";
+      $("user-chat-messages").innerHTML = `<div class="muted">⏳ កំពុងផ្ទុកប្រវត្តិសារ...</div>`;
+    }
+    if (state.dismissedChatAlertKey === cleanKey || state.latestUnreadChatTargetKey === cleanKey) {
+      state.dismissedChatAlertKey = cleanKey;
+    }
+    renderUserChatMessages([], null);
+    modal.classList.remove("hidden");
+    await refreshActiveUserChat({ silent: false, markRead: true });
+    startUserChatPoll();
+    setTimeout(() => {
+      $("user-chat-input")?.focus();
+      const listEl = $("user-chat-messages");
+      if (listEl) listEl.scrollTop = listEl.scrollHeight;
+    }, 30);
+  }
+
+  async function sendUserChatMessage(messageOverride = null) {
+    const targetKey = state.activeChatTargetKey;
+    const inputEl = $("user-chat-input");
+    const sendBtn = $("btn-send-user-chat");
+    const msg = String(messageOverride !== null ? messageOverride : inputEl?.value || "").trim();
+    if (!targetKey || !msg) return;
+    if (sendBtn) sendBtn.disabled = true;
+    try {
+      const res = await apiRequest("/api/admin/messages/send", {
+        method: "POST",
+        body: { targetKey, message: msg }
+      });
+      if (messageOverride === null && inputEl) {
+        inputEl.value = "";
+      }
+      if (res.entry) {
+        state.activeChatMessages.push(res.entry);
+        renderUserChatMessages(state.activeChatMessages, null);
+        const listEl = $("user-chat-messages");
+        if (listEl) listEl.scrollTop = listEl.scrollHeight;
+      }
+      showToast("📤 បានផ្ញើសារទៅអេក្រង់អតិថិជនរួចរាល់!", "success");
+      loadOverview({ silent: true });
+    } catch (err) {
+      if (err.status !== 401) {
+        showToast(`❌ ផ្ញើសារបរាជ័យ៖ ${err.message}`, "error");
+      }
+    } finally {
+      if (sendBtn) sendBtn.disabled = false;
+      inputEl?.focus();
+    }
+  }
+
   // ==================== ACTIONS ====================
   async function grantCredits({
     phone,
@@ -2101,8 +2363,14 @@
       if (btn) btn.click();
     });
 
-    // Delegated clicks inside Users Table (Credit ledger + Clear credit + Delete account + Inline grant)
+    // Delegated clicks inside Users Table (Chat + Credit ledger + Clear credit + Delete account + Inline grant)
     $("users-tbody").addEventListener("click", async (e) => {
+      const chatBtn = e.target.closest("[data-chat-btn-target]");
+      if (chatBtn) {
+        await openUserChatModal(chatBtn.dataset.chatBtnTarget);
+        return;
+      }
+
       const ledgerBtn = e.target.closest("[data-ledger-phone]");
       if (ledgerBtn) {
         await openCreditLedgerModal(ledgerBtn.dataset.ledgerPhone);
@@ -2147,6 +2415,21 @@
 
       if (e.target.closest(".focus-manual-grant")) {
         $("grant-phone-input").focus();
+        return;
+      }
+
+      if (!e.target.closest("a, button, input, select, textarea")) {
+        const chatCell = e.target.closest("[data-chat-target]");
+        if (chatCell) {
+          await openUserChatModal(chatCell.dataset.chatTarget);
+        }
+      }
+    });
+
+    $("users-tbody").addEventListener("keydown", async (e) => {
+      if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-chat-target]")) {
+        e.preventDefault();
+        await openUserChatModal(e.target.dataset.chatTarget);
       }
     });
 
@@ -2633,6 +2916,50 @@
       $("manual-credit-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
 
+    // Admin <-> User Chat modal & alert bindings
+    $("chat-alert-copy-trigger")?.addEventListener("click", () => {
+      if (state.latestUnreadChatTargetKey) openUserChatModal(state.latestUnreadChatTargetKey);
+    });
+    $("chat-alert-copy-trigger")?.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && state.latestUnreadChatTargetKey) {
+        e.preventDefault();
+        openUserChatModal(state.latestUnreadChatTargetKey);
+      }
+    });
+    $("btn-alert-open-chat")?.addEventListener("click", () => {
+      if (state.latestUnreadChatTargetKey) openUserChatModal(state.latestUnreadChatTargetKey);
+    });
+    $("btn-dismiss-chat-banner")?.addEventListener("click", () => {
+      if (state.latestUnreadChatTargetKey) state.dismissedChatAlertKey = state.latestUnreadChatTargetKey;
+      renderChatNotifications();
+    });
+    $("btn-close-user-chat-modal")?.addEventListener("click", closeUserChatModal);
+    $("user-chat-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("user-chat-modal")) closeUserChatModal();
+    });
+    $("btn-refresh-user-chat")?.addEventListener("click", () => {
+      refreshActiveUserChat({ silent: false, markRead: true });
+    });
+    $("user-chat-quick-chips")?.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-quick-msg]");
+      if (!chip) return;
+      const inp = $("user-chat-input");
+      if (inp) {
+        inp.value = chip.dataset.quickMsg || "";
+        inp.focus();
+      }
+    });
+    $("user-chat-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendUserChatMessage();
+      }
+    });
+    $("user-chat-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      sendUserChatMessage();
+    });
+
     // Receipt Viewer modal bindings + Inline Receipt Credit Grant
     $("btn-close-receipt-modal")?.addEventListener("click", closeReceiptModal);
     $("btn-receipt-close")?.addEventListener("click", closeReceiptModal);
@@ -2716,7 +3043,9 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
-      if ($("free-downloads-modal") && !$("free-downloads-modal").classList.contains("hidden")) {
+      if ($("user-chat-modal") && !$("user-chat-modal").classList.contains("hidden")) {
+        closeUserChatModal();
+      } else if ($("free-downloads-modal") && !$("free-downloads-modal").classList.contains("hidden")) {
         closeFreeDownloadsModal();
       } else if ($("credit-ledger-modal") && !$("credit-ledger-modal").classList.contains("hidden")) {
         closeCreditLedgerModal();
