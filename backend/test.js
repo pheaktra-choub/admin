@@ -161,6 +161,24 @@ function createMockPgPool() {
     if (/^SELECT \* FROM work_history /i.test(compact)) {
       return { rows: tables.work_history, rowCount: tables.work_history.length };
     }
+    if (/^INSERT INTO work_history /i.test(compact)) {
+      tables.work_history.unshift({
+        id: params[0],
+        user_id: params[1],
+        order_id: params[2],
+        occasion_id: params[3],
+        occasion_title: params[4],
+        template_id: params[5],
+        template_name: params[6],
+        bg_id: params[7],
+        frame_id: params[8],
+        texts: JSON.parse(String(params[9] || "{}")),
+        snapshot: JSON.parse(String(params[10] || "{}")),
+        created_at: params[11],
+        updated_at: params[12]
+      });
+      return { rows: [], rowCount: 1 };
+    }
     if (/^SELECT .* FROM webhook_logs /i.test(compact)) {
       return { rows: tables.webhook_logs.slice(0, 30), rowCount: tables.webhook_logs.length };
     }
@@ -597,6 +615,126 @@ async function runTests() {
       assert.ok(adminHtml.includes('id="chat-alert-banner"'));
       assert.ok(adminJsText.includes("openUserChatModal"));
       assert.ok(adminJsText.includes("data-chat-target"));
+
+      // 4h. User Card Work History + Free Multi-Person Audit + Base64 Stripping
+      await pgPool.query(
+        `INSERT INTO accounts (
+          account_key, name, telegram, telegram_username, telegram_link, telegram_id,
+          telegram_verified, telegram_verified_at, pin_salt, pin_hash, credits,
+          unlocked_order_ids, last_note, last_seen_at, last_login_at, created_at, updated_at,
+          used_credits, total_granted_credits
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19)`,
+        [
+          "012777666",
+          "អ្នកសាកល្បង Free ច្រើន",
+          "",
+          "",
+          "",
+          "",
+          false,
+          "",
+          "",
+          "",
+          0,
+          "[]",
+          "",
+          "2026-12-31T06:05:00.000Z",
+          "2026-12-31T06:00:00.000Z",
+          "2026-12-31T06:00:00.000Z",
+          "2026-12-31T06:05:00.000Z",
+          0,
+          0
+        ]
+      );
+      await store.refresh();
+      await pgPool.query(
+        `INSERT INTO work_history (
+          id, user_id, order_id, occasion_id, occasion_title, template_id, template_name,
+          bg_id, frame_id, texts, snapshot, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13)`,
+        [
+          "hist-free-1",
+          "012777666",
+          "LBW-FREE-HIST-1",
+          "wedding-bless",
+          "សិរីមង្គលអាពាហ៍ពិពាហ៍",
+          "tpl-gold-01",
+          "ស្លឹកមាស",
+          "bg-1",
+          "frame-none",
+          JSON.stringify({ recipient: "សុខា", sender: "វណ្ណា", role: "មិត្តភក្តិ", greeting: "សូមជូនពរគូស្វាមីភរិយាថ្មី" }),
+          JSON.stringify({ photoState: { src: "data:image/png;base64,HUGE_PHOTO_PAYLOAD_SHOULD_NOT_LEAK" } }),
+          "2026-12-31T06:00:00.000Z",
+          "2026-12-31T06:00:00.000Z"
+        ]
+      );
+      await pgPool.query(
+        `INSERT INTO work_history (
+          id, user_id, order_id, occasion_id, occasion_title, template_id, template_name,
+          bg_id, frame_id, texts, snapshot, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13)`,
+        [
+          "hist-free-2",
+          "012777666",
+          "LBW-FREE-HIST-2",
+          "khmer-new-year",
+          "សួស្ដីឆ្នាំថ្មីប្រពៃណីជាតិ",
+          "tpl-lotus-02",
+          "ផ្កាឈូក",
+          "bg-2",
+          "frame-none",
+          JSON.stringify({ recipient: "ដារ៉ា", sender: "វណ្ណា", greeting: "សូមជូនពរឆ្នាំថ្មី" }),
+          JSON.stringify({}),
+          "2026-12-31T06:05:00.000Z",
+          "2026-12-31T06:05:00.000Z"
+        ]
+      );
+
+      const unauthHistRes = await fetch(`${baseUrl}/api/admin/users/history?phone=012777666`);
+      assert.strictEqual(unauthHistRes.status, 401);
+
+      const ovHist = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(ovHist.ok, true);
+      assert.ok(ovHist.stats.freeMultiCardUsersCount >= 1);
+      const multiUserRow = ovHist.users.find((u) => u.phone === "012777666");
+      assert.ok(multiUserRow);
+      assert.strictEqual(multiUserRow.workHistoryCount, 2);
+      assert.strictEqual(multiUserRow.uniqueCardPeopleCount, 2);
+      assert.strictEqual(multiUserRow.isSuspiciousFreeMulti, true);
+
+      const filteredMulti = await fetch(`${baseUrl}/api/admin/users?filter=free-multi`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(filteredMulti.ok, true);
+      assert.ok(filteredMulti.users.some((u) => u.phone === "012777666"));
+
+      const histResp = await fetch(`${baseUrl}/api/admin/users/history?phone=012777666`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(histResp.ok, true);
+      assert.strictEqual(histResp.totalCards, 2);
+      assert.strictEqual(histResp.cleanUnlockedCount, 0);
+      assert.strictEqual(histResp.uniquePeople.length, 2);
+      assert.strictEqual(histResp.watermarkPolicy.freeAlwaysWatermarked, true);
+      assert.strictEqual(histResp.cards[0].hasPhoto || histResp.cards[1].hasPhoto, true);
+      assert.ok(!JSON.stringify(histResp).includes("HUGE_PHOTO_PAYLOAD_SHOULD_NOT_LEAK"));
+
+      const panelHistResp = await fetch(`${baseUrl}/api/admin/panel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ action: "get_user_work_history", phone: "012777666" })
+      }).then((r) => r.json());
+      assert.strictEqual(panelHistResp.ok, true);
+      assert.strictEqual(panelHistResp.totalCards, 2);
+
+      assert.ok(adminHtml.includes('id="user-work-history-modal"'));
+      assert.ok(adminHtml.includes('data-filter="free-multi"'));
+      assert.ok(adminHtml.includes('id="cnt-free-multi"'));
+      assert.ok(adminHtml.includes("v=20261231d"));
+      assert.ok(adminJsText.includes("openUserWorkHistoryModal"));
+      assert.ok(adminJsText.includes("data-work-history-phone"));
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check

@@ -45,6 +45,7 @@
     latestPendingReceiptOrderId: "",
     activeReceiptOrderId: "",
     activeCreditOrderId: "",
+    activeWorkHistoryPhone: "",
     freeDownloadsModalQuery: "",
     activeChatTargetKey: "",
     activeChatMessages: [],
@@ -679,6 +680,9 @@
     if ($("cnt-unpurchased")) {
       $("cnt-unpurchased").textContent = s.unpurchasedCreditUsersCount ?? all.filter((u) => u.hasUnpurchasedCredits).length;
     }
+    if ($("cnt-free-multi")) {
+      $("cnt-free-multi").textContent = s.freeMultiCardUsersCount ?? all.filter((u) => u.isSuspiciousFreeMulti).length;
+    }
     if ($("cnt-unread-msg")) {
       const unreadUsers = all.filter((u) => Number(u.unreadUserMessagesCount || 0) > 0).length;
       $("cnt-unread-msg").textContent = Array.isArray(s.unreadMessageUsers) ? s.unreadMessageUsers.length : unreadUsers;
@@ -784,6 +788,14 @@
           ? `<span class="badge badge-danger" title="Credit សរុប (${totalAllCredits}) លើសពីការទូទាត់ KHQR PAID (${purchasedEst})">⚠️ លើសការទិញ +${unpurchased}</span>`
           : "";
 
+        const workCount = Math.max(0, Number(u.workHistoryCount) || 0);
+        const uniquePeopleCount = Math.max(0, Number(u.uniqueCardPeopleCount) || 0);
+        const freeDlCount = Math.max(0, Number(u.freeDownloadsByUserCount) || 0);
+        const peoplePreview = Array.isArray(u.cardPeoplePreview) ? u.cardPeoplePreview : [];
+        const freeMultiBadge = u.isSuspiciousFreeMulti
+          ? `<span class="badge badge-warn-free-multi" title="មិនទាន់ទិញ Order PAID / មិនធ្លាប់កាត់ Credit ប៉ុន្តែមាន ${workCount} កាត (${uniquePeopleCount} ឈ្មោះ) និងទាញយក Free ${freeDlCount} ដង (ជាប់ Watermark)">⚠️ អត់ទិញ • ធ្វើ ${workCount} កាត${uniquePeopleCount > 0 ? ` (${uniquePeopleCount} នាក់)` : ""}</span>`
+          : "";
+
         let grantBoxHtml = "";
         const targetIdEsc = escapeHtml(u.id);
         const unreadMsgCount = Math.max(0, Number(u.unreadUserMessagesCount || 0));
@@ -856,10 +868,12 @@
                 <span class="credit-stat-chip is-used">📤 ធ្លាប់ប្រើ <strong>${usedCredits.toLocaleString()}</strong></span>
                 <span class="credit-stat-chip is-total">Σ សរុប <strong>${totalAllCredits.toLocaleString()}</strong></span>
               </div>
-              <div style="margin-top:5px; display:flex; flex-wrap:wrap; gap:4px; align-items:center;">${tierBadge}${anomalyBadge}</div>
+              <div style="margin-top:5px; display:flex; flex-wrap:wrap; gap:4px; align-items:center;">${tierBadge}${anomalyBadge}${freeMultiBadge}</div>
               <div class="view-chip">📦 ${Number(u.paidOrdersCount || 0)}/${Number(u.totalOrders || 0)} Order បានបង់ (ទិញ ~${purchasedEst} Credit)</div>
+              ${peoplePreview.length ? `<div class="view-chip">👤 កាតធ្វើឱ្យ៖ ${escapeHtml(peoplePreview.slice(0, 3).join(" • "))}${peoplePreview.length > 3 ? ` +${peoplePreview.length - 3}` : ""}</div>` : ""}
+              ${freeDlCount > 0 ? `<div class="view-chip">⬇️ ទាញយក Free៖ ${freeDlCount} ដង (មាន Watermark)</div>` : ""}
               ${u.lastNote ? `<div class="row-note">📝 ${escapeHtml(u.lastNote)}</div>` : ""}
-              ${phoneStr ? `<div style="margin-top:5px;"><button type="button" class="btn btn-outline btn-xs open-credit-ledger-btn" data-ledger-phone="${phoneStr}">📜 ប្រវត្តិ Credit (${totalAllCredits})</button></div>` : ""}
+              ${phoneStr ? `<div style="margin-top:5px; display:flex; flex-wrap:wrap; gap:5px;"><button type="button" class="btn btn-outline btn-xs open-credit-ledger-btn" data-ledger-phone="${phoneStr}">📜 ប្រវត្តិ Credit (${totalAllCredits})</button><button type="button" class="btn btn-outline btn-xs open-work-history-btn" data-work-history-phone="${phoneStr}">🎨 ប្រវត្តិកាត (${workCount}${uniquePeopleCount > 1 ? ` • ${uniquePeopleCount} នាក់` : ""})</button></div>` : ""}
             </td>
             <td class="td-actions" data-label="ប្រអប់ផ្ដល់ Credit ដោយផ្ទាល់">${grantBoxHtml}</td>
           </tr>
@@ -1574,6 +1588,150 @@
       }
     } catch (err) {
       if (listEl) listEl.innerHTML = `<div class="form-error">❌ ទាញប្រវត្តិមិនបាន៖ ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function closeUserWorkHistoryModal() {
+    state.activeWorkHistoryPhone = "";
+    $("user-work-history-modal")?.classList.add("hidden");
+  }
+
+  async function openUserWorkHistoryModal(phone) {
+    const cleanPhone = normalizePhoneKey(phone);
+    if (!cleanPhone) return;
+    state.activeWorkHistoryPhone = cleanPhone;
+    const modal = $("user-work-history-modal");
+    const titleEl = $("work-history-title");
+    const subEl = $("work-history-subtitle");
+    const summaryEl = $("work-history-summary");
+    const auditEl = $("work-history-audit-banner");
+    const peopleEl = $("work-history-people-chips");
+    const listEl = $("work-history-cards-list");
+    const freeDlsEl = $("work-history-free-dls");
+    if (!modal) return;
+
+    if (titleEl) titleEl.textContent = `🎨 ប្រវត្តិបង្កើតកាត • ${cleanPhone}`;
+    if (subEl) subEl.textContent = "";
+    if (summaryEl) summaryEl.innerHTML = "";
+    if (auditEl) auditEl.classList.add("hidden");
+    if (peopleEl) peopleEl.classList.add("hidden");
+    if (freeDlsEl) freeDlsEl.classList.add("hidden");
+    if (listEl) listEl.innerHTML = `<div class="muted">⏳ កំពុងផ្ទុកប្រវត្តិកាតរបស់អតិថិជន...</div>`;
+    modal.classList.remove("hidden");
+
+    try {
+      const data = await apiRequest(`/api/admin/users/history?phone=${encodeURIComponent(cleanPhone)}`);
+      const u = data.summaryUser || findUserByPhoneOrAccount(cleanPhone) || {};
+      const cards = Array.isArray(data.cards) ? data.cards : [];
+      const uniquePeople = Array.isArray(data.uniquePeople) ? data.uniquePeople : [];
+      const freeDls = Array.isArray(data.freeDownloads) ? data.freeDownloads : [];
+      const paidOrdersCount = Math.max(0, Number(u.paidOrdersCount) || 0);
+      const usedCredits = Math.max(0, Number(u.usedCredits) || 0);
+      const cleanUnlockedCount = Math.max(0, Number(data.cleanUnlockedCount) || 0);
+      const isNeverPurchased = paidOrdersCount === 0 && usedCredits === 0;
+
+      if (titleEl) {
+        titleEl.textContent = `🎨 ប្រវត្តិបង្កើតកាត • ${u.name || cleanPhone}`;
+      }
+      if (subEl) {
+        subEl.textContent = `📞 ${cleanPhone} • ស្ថានភាព៖ ${u.tierLabel || (isNeverPurchased ? "ប្រើឥតគិតថ្លៃ (Free)" : "មានការទិញ")}`;
+      }
+      if (summaryEl) {
+        summaryEl.innerHTML = `
+          <div><span>កាតក្នុងប្រវត្តិ</span><strong>🎨 ${cards.length} កាត</strong></div>
+          <div><span>ឈ្មោះអ្នកធ្វើខុសៗគ្នា</span><strong>👥 ${uniquePeople.length} នាក់</strong></div>
+          <div><span>ទិញ PAID / កាត់ Credit</span><strong>💳 ${paidOrdersCount} Order / 📤 ${usedCredits} Credit</strong></div>
+          <div><span>ទាញយក Free (Watermark)</span><strong>⬇️ ${freeDls.length} ដង</strong></div>
+        `;
+      }
+
+      if (auditEl) {
+        auditEl.classList.remove("hidden", "is-warn", "is-free");
+        if (isNeverPurchased) {
+          if (cards.length >= 2 || uniquePeople.length >= 2 || freeDls.length >= 2) {
+            auditEl.classList.add("is-warn");
+            auditEl.innerHTML = `⚠️ <strong>គណនីនេះមិនទាន់បានទិញទេ (${paidOrdersCount} PAID / ${usedCredits} Credit ប្រើ)</strong> ប៉ុន្តែបានបង្កើត <strong>${cards.length} កាត</strong> (${uniquePeople.length} ឈ្មោះខុសៗគ្នា) និងទាញយក Free <strong>${freeDls.length} ដង</strong>។<br>🔒 <strong>ការផ្ទៀងផ្ទាត់ប្រព័ន្ធ៖</strong> រាល់ការទាញយក Free ទាំងអស់តែងតែ<strong>ជាប់ Watermark (alpha 0.62)</strong> ជានិច្ច មិនអាចទាញយកគ្មាន Watermark បានទេ។`;
+          } else {
+            auditEl.classList.add("is-free");
+            auditEl.innerHTML = `🔒 <strong>គណនីនេះមិនទាន់បានទិញទេ (${paidOrdersCount} PAID / ${usedCredits} Credit ប្រើ)</strong> — រាល់ការទាញយក Free ទាំងអស់ត្រូវបានដាក់ <strong>Watermark (alpha 0.62)</strong> ជាប់លើរូបជានិច្ច។`;
+          }
+        } else {
+          auditEl.innerHTML = `✅ គណនីនេះធ្លាប់ទូទាត់ KHQR (<strong>${paidOrdersCount} Order</strong>) ឬកាត់ Credit (<strong>${usedCredits} Credit</strong>) និងមានកាតដោះសោគ្មាន Watermark ចំនួន <strong>${cleanUnlockedCount}</strong> កាត។`;
+        }
+      }
+
+      if (peopleEl) {
+        if (uniquePeople.length) {
+          peopleEl.innerHTML = `<span>👥 ឈ្មោះក្នុងកាត (${uniquePeople.length})៖</span>${uniquePeople
+            .map((nm) => `<span class="work-history-person-pill">${escapeHtml(nm)}</span>`)
+            .join("")}`;
+          peopleEl.classList.remove("hidden");
+        } else {
+          peopleEl.classList.add("hidden");
+        }
+      }
+
+      if (listEl) {
+        if (!cards.length) {
+          listEl.innerHTML = `<div class="muted">មិនទាន់មានកាតដែលបានរក្សាទុកក្នុងប្រវត្តិ (work_history) សម្រាប់គណនីនេះនៅឡើយទេ។${freeDls.length ? ` (ប៉ុន្តែមានកំណត់ត្រាទាញយក Free ចំនួន ${freeDls.length} ដងខាងក្រោម)` : ""}</div>`;
+        } else {
+          listEl.innerHTML = cards
+            .map((card, idx) => {
+              const titleText = card.occasionTitle || card.templateName || card.occasionId || "កាតអញ្ជើញ";
+              const unlockBadge = card.unlockedClean
+                ? `<span class="badge badge-paid">${card.paidOrder ? "✅ PAID គ្មាន Watermark" : "✅ កាត់ Credit គ្មាន Watermark"}</span>`
+                : `<span class="badge badge-free">🔒 Free (ជាប់ Watermark)</span>`;
+              const photoBadge = card.hasPhoto
+                ? `<span class="badge badge-info">🖼️ មានរូបភាព</span>`
+                : "";
+              const timeStr = card.updatedAt || card.createdAt ? formatRelativeTime(card.updatedAt || card.createdAt) : "-";
+              const parsedMs = card.updatedAt || card.createdAt ? Date.parse(card.updatedAt || card.createdAt) : NaN;
+              const exactStr = Number.isFinite(parsedMs) ? new Date(parsedMs).toLocaleString() : "";
+              const metaItems = [
+                card.recipient ? `<span>👤 ជូនចំពោះ៖ <strong>${escapeHtml(card.recipient)}</strong></span>` : "",
+                card.sender ? `<span>✍️ ផ្ញើដោយ៖ <strong>${escapeHtml(card.sender)}</strong></span>` : "",
+                card.role ? `<span>🏷️ តួនាទី៖ ${escapeHtml(card.role)}</span>` : "",
+                card.templateName ? `<span>🎨 គំរូ៖ ${escapeHtml(card.templateName)}</span>` : "",
+                card.orderId ? `<span>🪪 Order៖ <span class="mono-wrap">${escapeHtml(card.orderId)}</span></span>` : "",
+                card.freeDownloadsCount > 0 ? `<span>⬇️ ទាញយក Free៖ ${card.freeDownloadsCount} ដង</span>` : ""
+              ].filter(Boolean);
+              return `
+                <div class="work-history-item">
+                  <div class="work-history-item-head">
+                    <div class="work-history-item-title">
+                      <span class="free-download-index">#${idx + 1}</span>
+                      <span>${escapeHtml(titleText)}</span>
+                      ${unlockBadge}
+                      ${photoBadge}
+                    </div>
+                    <span class="view-chip" title="${escapeHtml(exactStr)}">🕒 ${escapeHtml(timeStr)}</span>
+                  </div>
+                  ${metaItems.length ? `<div class="work-history-item-meta">${metaItems.join("")}</div>` : ""}
+                  ${card.greeting ? `<div class="work-history-greeting">💬 ${escapeHtml(card.greeting)}</div>` : ""}
+                </div>
+              `;
+            })
+            .join("");
+        }
+      }
+
+      if (freeDlsEl) {
+        if (freeDls.length) {
+          freeDlsEl.innerHTML = `<strong>⬇️ ប្រវត្តិទាញយក Free មាន Watermark (${freeDls.length} ដង)៖</strong><div style="margin-top:4px;">${freeDls
+            .slice(0, 10)
+            .map((dl) => {
+              const t = dl.downloadedAt ? formatRelativeTime(dl.downloadedAt) : "-";
+              const parts = [t, dl.templateId ? `គំរូ ${escapeHtml(dl.templateId)}` : "", dl.orderId ? `Order ${escapeHtml(dl.orderId)}` : ""].filter(Boolean);
+              return `• ${parts.join(" — ")}`;
+            })
+            .join("<br>")}</div>`;
+          freeDlsEl.classList.remove("hidden");
+        } else {
+          freeDlsEl.classList.add("hidden");
+        }
+      }
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<div class="form-error">❌ ទាញប្រវត្តិកាតមិនបាន៖ ${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -2377,6 +2535,12 @@
         return;
       }
 
+      const workHistBtn = e.target.closest("[data-work-history-phone]");
+      if (workHistBtn) {
+        await openUserWorkHistoryModal(workHistBtn.dataset.workHistoryPhone);
+        return;
+      }
+
       const clearBtn = e.target.closest("[data-clear-credit-phone]");
       if (clearBtn) {
         await clearAccountCreditsAction(clearBtn.dataset.clearCreditPhone, clearBtn);
@@ -2880,6 +3044,16 @@
       });
     });
 
+    // User Work History modal close & refresh bindings
+    $("btn-close-work-history-modal")?.addEventListener("click", closeUserWorkHistoryModal);
+    $("btn-work-history-close")?.addEventListener("click", closeUserWorkHistoryModal);
+    $("btn-refresh-work-history")?.addEventListener("click", () => {
+      if (state.activeWorkHistoryPhone) openUserWorkHistoryModal(state.activeWorkHistoryPhone);
+    });
+    $("user-work-history-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("user-work-history-modal")) closeUserWorkHistoryModal();
+    });
+
     // Credit Ledger modal close bindings
     $("btn-close-credit-ledger-modal")?.addEventListener("click", closeCreditLedgerModal);
     $("btn-credit-ledger-close")?.addEventListener("click", closeCreditLedgerModal);
@@ -3045,6 +3219,8 @@
       if (e.key !== "Escape") return;
       if ($("user-chat-modal") && !$("user-chat-modal").classList.contains("hidden")) {
         closeUserChatModal();
+      } else if ($("user-work-history-modal") && !$("user-work-history-modal").classList.contains("hidden")) {
+        closeUserWorkHistoryModal();
       } else if ($("free-downloads-modal") && !$("free-downloads-modal").classList.contains("hidden")) {
         closeFreeDownloadsModal();
       } else if ($("credit-ledger-modal") && !$("credit-ledger-modal").classList.contains("hidden")) {

@@ -62,6 +62,37 @@ function normalizeFreeDownloadEntry(item) {
   };
 }
 
+function normalizeWorkHistoryText(val, maxLen = 180) {
+  return String(val || "").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+function extractWorkHistoryCardSummary(row) {
+  const t = row && row.texts && typeof row.texts === "object" ? row.texts : {};
+  const snap = row && row.snapshot && typeof row.snapshot === "object" ? row.snapshot : {};
+  const form = snap.form && typeof snap.form === "object" ? snap.form : {};
+  const recipient = normalizeWorkHistoryText(t.recipient || form.recipient || "", 120);
+  const sender = normalizeWorkHistoryText(t.sender || form.sender || "", 120);
+  const role = normalizeWorkHistoryText(t.role || form.role || "", 120);
+  const occasionTitle = normalizeWorkHistoryText(row?.occasionTitle || t.occasionTitle || form.occasionTitle || "", 140);
+  const bannerLine1 = normalizeWorkHistoryText(t.bannerLine1 || form.bannerLine1 || "", 140);
+  const bannerLine2 = normalizeWorkHistoryText(t.bannerLine2 || form.bannerLine2 || "", 140);
+  const greeting = normalizeWorkHistoryText(t.greeting || form.greeting || "", 260);
+  const primaryPersonLabel = recipient || sender;
+  const normalizedPersonKey = primaryPersonLabel ? primaryPersonLabel.toLowerCase() : "";
+  return {
+    recipient,
+    sender,
+    role,
+    occasionTitle,
+    bannerLine1,
+    bannerLine2,
+    greeting,
+    primaryPersonLabel,
+    normalizedPersonKey,
+    hasPhoto: Boolean(snap.photoState && typeof snap.photoState.src === "string" && snap.photoState.src.trim())
+  };
+}
+
 function normalizeMetricsPayload(val) {
   const m = val && typeof val === "object" ? val : {};
   const rawLogs = Array.isArray(m.recentFreeDownloads) ? m.recentFreeDownloads : [];
@@ -474,6 +505,15 @@ class OrderStore {
     const cache = this._ensureCache();
     cache.directMessages = (res.rows || []).map(rowToDirectMessage).filter(Boolean);
     return cache.directMessages;
+  }
+
+  async refreshWorkHistory() {
+    const res = await this._pool
+      .query("SELECT * FROM work_history ORDER BY updated_at DESC, created_at DESC")
+      .catch(() => ({ rows: [] }));
+    const cache = this._ensureCache();
+    cache.workHistory = (res.rows || []).map(rowToWorkHistory).filter(Boolean);
+    return cache.workHistory;
   }
 
   async refresh() {
@@ -1245,6 +1285,37 @@ class OrderStore {
       }
     }
 
+    const workStatsMap = new Map();
+    for (const row of Array.isArray(data.workHistory) ? data.workHistory : []) {
+      if (!row || !row.userId) continue;
+      const uid = normalizeAccountKey(row.userId);
+      if (!uid) continue;
+      let stat = workStatsMap.get(uid);
+      if (!stat) {
+        stat = {
+          workHistoryCount: 0,
+          personMap: new Map(),
+          lastCardAt: ""
+        };
+        workStatsMap.set(uid, stat);
+      }
+      stat.workHistoryCount += 1;
+      const extracted = extractWorkHistoryCardSummary(row);
+      if (extracted.normalizedPersonKey && !stat.personMap.has(extracted.normalizedPersonKey)) {
+        stat.personMap.set(extracted.normalizedPersonKey, extracted.primaryPersonLabel);
+      }
+      stat.lastCardAt = pickLaterIso(stat.lastCardAt, row.updatedAt || row.createdAt || "");
+    }
+
+    const freeStats = this.getFreeDownloadStats();
+    const freeDlCountMap = new Map();
+    for (const dl of Array.isArray(freeStats.recentFreeDownloads) ? freeStats.recentFreeDownloads : []) {
+      if (!dl || !dl.phone) continue;
+      const phoneKey = normalizeAccountKey(dl.phone);
+      if (!phoneKey) continue;
+      freeDlCountMap.set(phoneKey, (freeDlCountMap.get(phoneKey) || 0) + 1);
+    }
+
     const users = Array.from(userMap.values())
       .map((u) => {
         const usedCredits = Math.max(0, Number(u.usedCredits) || 0);
@@ -1265,6 +1336,20 @@ class OrderStore {
           lastMessageAt: "",
           lastMessageSenderRole: ""
         };
+        const workStat = workStatsMap.get(u.id) || {
+          workHistoryCount: 0,
+          personMap: new Map(),
+          lastCardAt: ""
+        };
+        const workHistoryCount = workStat.workHistoryCount;
+        const uniqueCardPeopleCount = workStat.personMap.size;
+        const cardPeoplePreview = Array.from(workStat.personMap.values()).slice(0, 6);
+        const freeDownloadsByUserCount = freeDlCountMap.get(u.id) || 0;
+        const isSuspiciousFreeMulti = Boolean(
+          !u.isPaid &&
+            usedCredits === 0 &&
+            (workHistoryCount >= 2 || uniqueCardPeopleCount >= 2 || freeDownloadsByUserCount >= 2)
+        );
         let tierLabel = "ប្រើឥតគិតថ្លៃ (Free)";
         if (isExhausted) {
           tierLabel = u.isPaid ? "ប្រើអស់ Credit (KHQR)" : "ប្រើអស់ Credit (គ្មាន KHQR)";
@@ -1291,7 +1376,13 @@ class OrderStore {
           totalMessagesCount: msgStat.totalMessagesCount,
           lastMessagePreview: msgStat.lastMessagePreview,
           lastMessageAt: msgStat.lastMessageAt,
-          lastMessageSenderRole: msgStat.lastMessageSenderRole
+          lastMessageSenderRole: msgStat.lastMessageSenderRole,
+          workHistoryCount,
+          uniqueCardPeopleCount,
+          cardPeoplePreview,
+          freeDownloadsByUserCount,
+          lastCardAt: workStat.lastCardAt,
+          isSuspiciousFreeMulti
         };
       })
       .sort((a, b) => {
@@ -1302,7 +1393,6 @@ class OrderStore {
         return (Date.parse(b.lastSeenAt || "") || 0) - (Date.parse(a.lastSeenAt || "") || 0);
       });
 
-    const freeStats = this.getFreeDownloadStats();
     const totalCredits = users.reduce((sum, u) => sum + u.credits, 0);
     const totalUsedCredits = users.reduce((sum, u) => sum + u.usedCredits, 0);
     const unreadMessageUsers = users
@@ -1333,6 +1423,8 @@ class OrderStore {
       paidOrdersCount: orders.filter((o) => o && o.paymentStatus === "PAID").length,
       totalFreeDownloads: freeStats.totalFreeDownloads,
       lastFreeDownloadAt: freeStats.lastFreeDownloadAt,
+      totalWorkHistoryCards: Array.isArray(data.workHistory) ? data.workHistory.length : 0,
+      freeMultiCardUsersCount: users.filter((u) => u.isSuspiciousFreeMulti).length,
       unreadUserMessagesCount: users.reduce((sum, u) => sum + u.unreadUserMessagesCount, 0),
       unreadMessageUsers
     };
@@ -1349,6 +1441,7 @@ class OrderStore {
       if (filter === "paid" && u.isFreeUser) return false;
       if (filter === "exhausted" && !u.isExhausted) return false;
       if (filter === "unpurchased" && !u.hasUnpurchasedCredits) return false;
+      if (filter === "free-multi" && !u.isSuspiciousFreeMulti) return false;
       if (filter === "unread-msg" && !(Number(u.unreadUserMessagesCount || 0) > 0)) return false;
       if (!q) return true;
       return (

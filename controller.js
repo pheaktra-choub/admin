@@ -708,6 +708,130 @@ function createAdminController({
     };
   }
 
+  function sanitizeWorkHistoryForAdmin(row, { unlockedSet, paidOrderSet, freeDlByOrderMap } = {}) {
+    if (!row || typeof row !== "object") return null;
+    const t = row.texts && typeof row.texts === "object" ? row.texts : {};
+    const snap = row.snapshot && typeof row.snapshot === "object" ? row.snapshot : {};
+    const form = snap.form && typeof snap.form === "object" ? snap.form : {};
+    const design = snap.design && typeof snap.design === "object" ? snap.design : {};
+    const cleanText = (v, max = 180) => String(v || "").replace(/\s+/g, " ").trim().slice(0, max);
+
+    const recipient = cleanText(t.recipient || form.recipient || "", 120);
+    const sender = cleanText(t.sender || form.sender || "", 120);
+    const role = cleanText(t.role || form.role || "", 120);
+    const occasionTitle = cleanText(row.occasionTitle || t.occasionTitle || form.occasionTitle || "", 140);
+    const bannerLine1 = cleanText(t.bannerLine1 || form.bannerLine1 || "", 140);
+    const bannerLine2 = cleanText(t.bannerLine2 || form.bannerLine2 || "", 140);
+    const greeting = cleanText(t.greeting || form.greeting || "", 260);
+    const orderId = String(row.orderId || "").trim();
+    const unlockedByCredit = Boolean(orderId && unlockedSet && unlockedSet.has(orderId));
+    const paidOrder = Boolean(orderId && paidOrderSet && paidOrderSet.has(orderId));
+
+    return {
+      id: String(row.id || ""),
+      userId: String(row.userId || ""),
+      orderId,
+      occasionId: String(row.occasionId || form.occasionId || "khmer-new-year"),
+      occasionTitle,
+      templateId: String(row.templateId || snap.selectedTemplateId || ""),
+      templateName: cleanText(row.templateName || snap.templateName || "", 120),
+      bgId: String(row.bgId || design.bgId || ""),
+      frameId: String(row.frameId || design.frameId || ""),
+      recipient,
+      sender,
+      role,
+      bannerLine1,
+      bannerLine2,
+      greeting,
+      personLabel: recipient || sender,
+      hasPhoto: Boolean(snap.photoState && typeof snap.photoState.src === "string" && snap.photoState.src.trim()),
+      unlockedByCredit,
+      paidOrder,
+      unlockedClean: unlockedByCredit || paidOrder,
+      freeDownloadsCount: orderId && freeDlByOrderMap ? Number(freeDlByOrderMap.get(orderId) || 0) : 0,
+      createdAt: String(row.createdAt || ""),
+      updatedAt: String(row.updatedAt || row.createdAt || "")
+    };
+  }
+
+  function getUserWorkHistory(phone = "", limit = 50) {
+    const cleanPhone = String(phone || "").trim();
+    if (!cleanPhone) {
+      const err = new Error("phone is required");
+      err.statusCode = 400;
+      throw err;
+    }
+    const summary = store.getAdminUsersSummary();
+    const summaryUser =
+      summary.users.find((u) => u.phone === cleanPhone || u.id === cleanPhone) || null;
+    const isGuest = cleanPhone.startsWith("session:");
+    const acc = !isGuest ? store.getAccount(cleanPhone) : null;
+    const unlockedSet = new Set(
+      acc && Array.isArray(acc.unlockedOrderIds)
+        ? acc.unlockedOrderIds.map((id) => String(id || "").trim()).filter(Boolean)
+        : []
+    );
+    const paidOrderSet = new Set();
+    if (!isGuest) {
+      for (const ord of store.listOrders()) {
+        if (!ord || ord.customerAccountDeleted) continue;
+        const ordPhone = String(ord?.customer?.phone || ord?.unlockedByPhone || "").trim();
+        if (ordPhone !== cleanPhone) continue;
+        if (ord.paymentStatus === "PAID" || ord.creditUnlocked) {
+          if (ord.orderId) paidOrderSet.add(String(ord.orderId));
+        }
+      }
+    }
+
+    const freeStats = typeof store.getFreeDownloadStats === "function"
+      ? store.getFreeDownloadStats()
+      : { recentFreeDownloads: [] };
+    const freeDownloads = (Array.isArray(freeStats.recentFreeDownloads) ? freeStats.recentFreeDownloads : [])
+      .filter((entry) => entry && entry.phone === cleanPhone)
+      .slice(0, 60);
+    const freeDlByOrderMap = new Map();
+    for (const dl of freeDownloads) {
+      if (!dl.orderId) continue;
+      freeDlByOrderMap.set(dl.orderId, (freeDlByOrderMap.get(dl.orderId) || 0) + 1);
+    }
+
+    const cap = Math.min(50, Math.max(1, Number(limit) || 50));
+    const rawRows =
+      !isGuest && typeof store.listWorkHistoryByUserId === "function"
+        ? store.listWorkHistoryByUserId(cleanPhone, { limit: cap })
+        : [];
+    const cards = rawRows
+      .map((row) => sanitizeWorkHistoryForAdmin(row, { unlockedSet, paidOrderSet, freeDlByOrderMap }))
+      .filter(Boolean);
+
+    const uniquePeopleMap = new Map();
+    for (const card of cards) {
+      const label = String(card.personLabel || "").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (!uniquePeopleMap.has(key)) uniquePeopleMap.set(key, label);
+    }
+    const uniquePeople = Array.from(uniquePeopleMap.values());
+    const cleanUnlockedCount = cards.filter((c) => c.unlockedClean).length;
+
+    return {
+      phone: cleanPhone,
+      stats: summary.stats,
+      summaryUser,
+      cards,
+      totalCards: cards.length,
+      cleanUnlockedCount,
+      uniquePeople,
+      freeDownloads,
+      watermarkPolicy: {
+        freeAlwaysWatermarked: true,
+        watermarkAlpha: 0.62,
+        boldSave: true,
+        note: "ការទាញយក Free/Preview តែងតែភ្ជាប់ Watermark (alpha 0.62) ជានិច្ច; ការទាញយកគ្មាន Watermark តម្រូវឱ្យមាន Order PAID ឬ Credit > 0។"
+      }
+    };
+  }
+
   async function getUserMessages(targetKey = "", { markRead = true, limit = 150 } = {}) {
     const cleanTarget = String(targetKey || "").trim();
     if (!cleanTarget) {
@@ -1458,13 +1582,30 @@ function createAdminController({
       if (!process.env.VERCEL && typeof store.refreshDirectMessages === "function") {
         await store.refreshDirectMessages();
       }
+      if (!process.env.VERCEL && typeof store.refreshWorkHistory === "function") {
+        await store.refreshWorkHistory();
+      }
       return { statusCode: 200, body: { ok: true, action, ...getOverview(filter, query) } };
     }
     if (action === "get_users") {
       if (!process.env.VERCEL && typeof store.refreshDirectMessages === "function") {
         await store.refreshDirectMessages();
       }
+      if (!process.env.VERCEL && typeof store.refreshWorkHistory === "function") {
+        await store.refreshWorkHistory();
+      }
       return { statusCode: 200, body: { ok: true, action, ...getUsers(filter, query) } };
+    }
+    if (action === "get_user_work_history") {
+      if (!process.env.VERCEL && typeof store.refreshMetaOnly === "function") {
+        await store.refreshMetaOnly();
+      }
+      if (!process.env.VERCEL && typeof store.refreshWorkHistory === "function") {
+        await store.refreshWorkHistory();
+      }
+      const phone = String(body.phone || body.userId || body.targetKey || "").trim();
+      const limit = Number(body.limit) || 50;
+      return { statusCode: 200, body: { ok: true, action, ...getUserWorkHistory(phone, limit) } };
     }
     if (action === "get_free_download_stats") {
       if (!process.env.VERCEL && typeof store.refreshMetaOnly === "function") {
@@ -1965,6 +2106,7 @@ function createAdminController({
     getOrderReceipt,
     getUsers,
     getUserCreditHistory,
+    getUserWorkHistory,
     getUserMessages,
     sendDirectMessageToUser,
     getFreeDownloadStats,

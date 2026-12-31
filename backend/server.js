@@ -58,6 +58,7 @@ const API_ALLOWED_METHODS = Object.freeze({
   "/api/admin/orders/receipt": ["GET", "POST"],
   "/api/admin/users": ["GET", "POST"],
   "/api/admin/users/delete": ["POST"],
+  "/api/admin/users/history": ["GET", "POST"],
   "/api/admin/credits/history": ["GET", "POST"],
   "/api/admin/messages": ["GET", "POST"],
   "/api/admin/messages/send": ["POST"],
@@ -459,10 +460,31 @@ function createAdminServer(options = {}) {
         if (!process.env.VERCEL && store && typeof store.refreshDirectMessages === "function") {
           await store.refreshDirectMessages();
         }
+        if (!process.env.VERCEL && store && typeof store.refreshWorkHistory === "function") {
+          await store.refreshWorkHistory();
+        }
         const body = req.method === "POST" ? await parseJsonBody(req) : {};
         const filterVal = String(body.filter || urlObj.searchParams.get("filter") || "all").trim();
         const qVal = String(body.q || urlObj.searchParams.get("q") || "").trim();
         sendJson(res, 200, { ok: true, ...adminController.getOverview(filterVal, qVal) }, corsOrigin);
+        return;
+      }
+
+      if ((req.method === "GET" || req.method === "POST") && pathname === "/api/admin/users/history") {
+        if (!requireAdmin(req, res, config, corsOrigin)) return;
+        if (!process.env.VERCEL && store && typeof store.refreshMetaOnly === "function") {
+          await store.refreshMetaOnly();
+        }
+        if (!process.env.VERCEL && store && typeof store.refreshWorkHistory === "function") {
+          await store.refreshWorkHistory();
+        }
+        const body = req.method === "POST" ? await parseJsonBody(req) : {};
+        const phone = String(
+          body.phone || body.userId || body.targetKey || urlObj.searchParams.get("phone") || urlObj.searchParams.get("userId") || urlObj.searchParams.get("targetKey") || ""
+        ).trim();
+        const limit = Number(body.limit || urlObj.searchParams.get("limit") || 50) || 50;
+        const out = adminController.getUserWorkHistory(phone, limit);
+        sendJson(res, 200, { ok: true, ...out }, corsOrigin);
         return;
       }
 

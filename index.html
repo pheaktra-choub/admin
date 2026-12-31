@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Moul&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="./admin.css?v=20261231c" />
+  <link rel="stylesheet" href="./admin.css?v=20261231d" />
 </head>
 
 <body>
@@ -293,6 +293,9 @@
             </button>
             <button type="button" class="filter-pill" data-filter="unpurchased">
               ⚠️ Credit លើស / គ្មាន Order PAID <span class="count-chip" id="cnt-unpurchased">0</span>
+            </button>
+            <button type="button" class="filter-pill" data-filter="free-multi">
+              🎨 អត់ទិញ តែធ្វើច្រើនកាត/នាក់ <span class="count-chip" id="cnt-free-multi">0</span>
             </button>
             <button type="button" class="filter-pill" data-filter="unread-msg">
               💬 សារថ្មីពីអតិថិជន <span class="count-chip" id="cnt-unread-msg">0</span>
@@ -880,6 +883,34 @@ export default {
     </div>
   </div>
 
+  <!-- User Card Work History Modal (ប្រវត្តិបង្កើតកាត និងត្រួតពិនិត្យ Free Watermark) -->
+  <div id="user-work-history-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="work-history-title">
+    <div class="modal-card work-history-modal-card">
+      <div class="receipt-modal-head">
+        <div>
+          <h3 id="work-history-title">🎨 ប្រវត្តិបង្កើតកាតរបស់អតិថិជន</h3>
+          <div id="work-history-subtitle" class="muted" style="font-size:0.78rem; margin-top:2px;"></div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-refresh-work-history" class="btn btn-outline btn-xs" title="ទាញទិន្នន័យថ្មី">🔄 ថ្មី</button>
+          <button type="button" id="btn-close-work-history-modal" class="btn btn-ghost btn-xs" aria-label="បិទ">✕</button>
+        </div>
+      </div>
+
+      <div id="work-history-summary" class="receipt-meta-grid"></div>
+      <div id="work-history-audit-banner" class="work-history-audit-banner hidden"></div>
+      <div id="work-history-people-chips" class="work-history-people-chips hidden"></div>
+      <div id="work-history-cards-list" class="work-history-list">
+        <div class="muted">⏳ កំពុងទាញទិន្នន័យប្រវត្តិបង្កើតកាត...</div>
+      </div>
+      <div id="work-history-free-dls" class="credit-ledger-unlocks hidden"></div>
+
+      <div class="modal-actions">
+        <button type="button" id="btn-work-history-close" class="btn btn-ghost btn-sm">បិទ</button>
+      </div>
+    </div>
+  </div>
+
   <!-- User Credit History / Ledger Modal -->
   <div id="credit-ledger-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="credit-ledger-title">
     <div class="modal-card credit-ledger-modal-card">
@@ -971,7 +1002,7 @@ export default {
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./admin.js?v=20261231c"></script>
+  <script src="./admin.js?v=20261231d"></script>
 </body>
 
 </html>
