@@ -776,7 +776,9 @@ async function runTests() {
       assert.ok(adminHtml.includes('id="btn-work-history-impersonate"'));
       assert.ok(adminHtml.includes('data-filter="free-multi"'));
       assert.ok(adminHtml.includes('id="cnt-free-multi"'));
-      assert.ok(adminHtml.includes("v=20261231g"));
+      assert.ok(adminHtml.includes("v=20261231h"));
+      assert.ok(adminHtml.includes("stat-accent-gold"), "Top KPI cards should include modern accent classes");
+      assert.ok(fs.readFileSync(path.join(__dirname, "..", "admin.css"), "utf8").includes("--border-glass"));
       assert.ok(adminHtml.includes("cambodia-flag-svg"), "Admin header and auth logo must include Cambodia flag SVG emblem");
       assert.ok(adminHtml.includes("stat-sub-list") && adminHtml.includes("stat-line"), "Top 6 stat cards should render compact aligned stat rows");
       assert.ok(!adminHtml.includes('id="manual-credit-form"'), "Removed manual-credit-form must stay absent from Admin UI");
