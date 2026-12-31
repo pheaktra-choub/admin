@@ -268,6 +268,7 @@
     $("live-status-pill").classList.remove("hidden");
     $("btn-refresh-all").classList.remove("hidden");
     $("btn-logout").classList.remove("hidden");
+    switchTab(state.activeTab || "all");
     startAutoRefresh();
   }
 
@@ -1887,7 +1888,8 @@
       b.classList.toggle("active", b.dataset.tab === tab);
     });
     document.querySelectorAll(".dashboard-section").forEach((sec) => {
-      const show = tab === "all" || sec.dataset.section === tab;
+      const secName = sec.dataset.section;
+      const show = tab === "all" ? secName !== "webhook" : secName === tab;
       sec.classList.toggle("hidden", !show);
     });
   }
@@ -2013,6 +2015,25 @@
         }
       });
     }
+
+    const webhookCard = $("stat-card-webhook");
+    if (webhookCard) {
+      const openWebhookSection = () => {
+        switchTab("webhook");
+        document.querySelector('[data-section="webhook"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
+      };
+      webhookCard.addEventListener("click", openWebhookSection);
+      webhookCard.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openWebhookSection();
+        }
+      });
+    }
+
+    $("btn-close-webhook-section")?.addEventListener("click", () => {
+      switchTab("all");
+    });
 
     // User filters & search
     document.querySelectorAll("#user-filter-pills .filter-pill").forEach((btn) => {
@@ -2473,6 +2494,7 @@
 
     $("btn-jump-webhook-tab")?.addEventListener("click", () => {
       switchTab("webhook");
+      document.querySelector('[data-section="webhook"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
     $("btn-jump-orders-tab")?.addEventListener("click", () => {
       switchTab("orders");

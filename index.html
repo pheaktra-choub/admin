@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Moul&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="./admin.css?v=20261231a" />
+  <link rel="stylesheet" href="./admin.css?v=20261231b" />
 </head>
 
 <body>
@@ -195,13 +195,15 @@
           <div class="stat-sub stat-click-hint">👆 ចុចមើលឈ្មោះអ្នកទាញយក →</div>
         </article>
 
-        <article class="stat-card">
+        <article id="stat-card-webhook" class="stat-card" role="button" tabindex="0"
+          title="ចុចដើម្បីបើកការកំណត់ និងត្រួតពិនិត្យ Telegram Bot Webhook">
           <div class="stat-head">
             <span class="stat-label">Telegram Bot Webhook</span>
             <span class="stat-icon">🤖</span>
           </div>
           <div class="stat-value stat-value-sm" id="stat-webhook-status">កំពុងពិនិត្យ...</div>
           <div class="stat-sub" id="stat-webhook-sub">រង់ចាំការត្រួតពិនិត្យ</div>
+          <div class="stat-sub stat-click-hint">👆 ចុចដើម្បីបើក/គ្រប់គ្រង →</div>
         </article>
       </section>
 
@@ -308,7 +310,7 @@
       </section>
 
       <!-- ==================== SECTION 2: TELEGRAM BOT WEBHOOK CONFIG & MONITOR ==================== -->
-      <section class="panel-card dashboard-section" data-section="webhook">
+      <section class="panel-card dashboard-section hidden" data-section="webhook">
         <div class="panel-head">
           <div>
             <h2>🤖 ការកំណត់ &amp; ត្រួតពិនិត្យ Telegram Bot Webhook</h2>
@@ -320,6 +322,9 @@
             <button type="button" id="btn-check-webhook-info" class="btn btn-outline btn-sm">
               <span>🔍</span>
               <span>ត្រួតពិនិត្យ Webhook</span>
+            </button>
+            <button type="button" id="btn-close-webhook-section" class="btn btn-ghost btn-sm">
+              <span>← ត្រឡប់ទៅទិដ្ឋភាពទូទៅ</span>
             </button>
           </div>
         </div>
@@ -916,7 +921,7 @@ export default {
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./admin.js?v=20261231a"></script>
+  <script src="./admin.js?v=20261231b"></script>
 </body>
 
 </html>

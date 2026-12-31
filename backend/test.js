@@ -484,8 +484,16 @@ async function runTests() {
 
       assert.ok(adminHtml.includes('id="stat-card-free-downloads"'));
       assert.ok(adminHtml.includes('id="free-downloads-modal"'));
+      assert.ok(adminHtml.includes('id="stat-card-webhook"'));
+      assert.ok(
+        adminHtml.includes('class="panel-card dashboard-section hidden" data-section="webhook"'),
+        "Telegram webhook section must be hidden by default in overview"
+      );
+      assert.ok(adminHtml.includes('id="btn-close-webhook-section"'));
       assert.ok(adminJsText.includes("openFreeDownloadsModal"));
       assert.ok(adminJsText.includes("renderFreeDownloadsModal"));
+      assert.ok(adminJsText.includes('secName !== "webhook"'));
+      assert.ok(adminJsText.includes("stat-card-webhook"));
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check
