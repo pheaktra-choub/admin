@@ -776,7 +776,12 @@ async function runTests() {
       assert.ok(adminHtml.includes('id="btn-work-history-impersonate"'));
       assert.ok(adminHtml.includes('data-filter="free-multi"'));
       assert.ok(adminHtml.includes('id="cnt-free-multi"'));
-      assert.ok(adminHtml.includes("v=20261231e"));
+      assert.ok(adminHtml.includes("v=20261231f"));
+      assert.ok(!adminHtml.includes('id="manual-credit-form"'), "Removed manual-credit-form must stay absent from Admin UI");
+      assert.ok(
+        !adminHtml.includes("ផ្ដល់ Credit ដោយផ្ទាល់តាមលេខទូរស័ព្ទ ឬ ID គណនី"),
+        "Removed manual credit box heading must stay absent"
+      );
       assert.ok(adminJsText.includes("openUserWorkHistoryModal"));
       assert.ok(adminJsText.includes("data-work-history-phone"));
       assert.ok(adminJsText.includes("launchAdminTestLogin"));

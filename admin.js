@@ -811,7 +811,6 @@
               <div class="direct-presets">
                 <button type="button" class="preset-btn is-test-login" data-impersonate-phone="${phoneStr}" title="ចូលតេស្តក្នុងគណនីនេះដោយផ្ទាល់នៅផ្ទាំងមេ (មិនបាច់ប្រើ Password)">🔑 ចូលតេស្ត</button>
                 <button type="button" class="${chatBtnCls}" data-chat-btn-target="${targetIdEsc}" title="ផ្ញើសារទៅអេក្រង់អតិថិជន">${chatBtnLabel}</button>
-                <button type="button" class="preset-btn" data-fill-phone="${phoneStr}" title="បញ្ចូលទៅប្រអប់កំណត់លម្អិតខាងលើ">⚙️ កំណត់</button>
                 <button type="button" class="preset-btn is-warn" data-clear-credit-phone="${phoneStr}"${clearDisabled}>🗑️ លុប Credit</button>
                 <button type="button" class="preset-btn is-danger" data-delete-account-id="${targetIdEsc}" title="លុបគណនីនេះចេញពីប្រព័ន្ធ">🗑️ លុប Account</button>
               </div>
@@ -828,7 +827,6 @@
               <span class="muted">ភ្ញៀវ (មិនទាន់ចុះឈ្មោះលេខទូរស័ព្ទ)</span>
               <div class="direct-presets">
                 <button type="button" class="${chatBtnCls}" data-chat-btn-target="${targetIdEsc}" title="ផ្ញើសារទៅអេក្រង់ភ្ញៀវនេះ">${chatBtnLabel}</button>
-                <button type="button" class="btn btn-ghost btn-xs focus-manual-grant">បញ្ចូលលេខទូរស័ព្ទផ្ទាល់</button>
                 <button type="button" class="preset-btn is-danger" data-delete-account-id="${targetIdEsc}" title="លុប Session ភ្ញៀវនេះ">🗑️ លុប Account</button>
               </div>
             </div>
@@ -2547,31 +2545,6 @@
       }
     });
 
-    // Manual Credit Grant Form
-    $("manual-credit-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const phone = $("grant-phone-input").value.trim();
-      const mode = $("grant-mode-select").value;
-      const rawAmt = $("grant-amount-input").value.trim();
-      const amount = Number(rawAmt);
-      const note = $("grant-note-input").value.trim();
-      if (!rawAmt || !Number.isFinite(amount) || (mode === "delta" && amount === 0) || (mode === "absolute" && amount < 0)) {
-        showToast("សូមវាយបញ្ចូលចំនួន Credit ជាមុនសិន។", "error");
-        $("grant-amount-input").focus();
-        return;
-      }
-      const res = await grantCredits({
-        phone,
-        delta: mode === "delta" ? amount : undefined,
-        absoluteCredits: mode === "absolute" ? amount : undefined,
-        note,
-        triggerBtn: $("btn-manual-grant")
-      });
-      if (res) {
-        $("grant-amount-input").value = "";
-      }
-    });
-
     $("users-tbody").addEventListener("keydown", (e) => {
       if (e.key !== "Enter") return;
       if (!e.target.matches(".inline-credit-input, .inline-note-input")) return;
@@ -2624,14 +2597,6 @@
         return;
       }
 
-      const fillBtn = e.target.closest("[data-fill-phone]");
-      if (fillBtn) {
-        $("grant-phone-input").value = fillBtn.dataset.fillPhone || "";
-        $("grant-amount-input").value = "";
-        $("grant-amount-input").focus();
-        return;
-      }
-
       const grantBtn = e.target.closest(".inline-grant-btn");
       if (grantBtn) {
         const phone = grantBtn.dataset.phone;
@@ -2645,11 +2610,6 @@
           return;
         }
         await grantCredits({ phone, delta: amount, note, triggerBtn: grantBtn });
-        return;
-      }
-
-      if (e.target.closest(".focus-manual-grant")) {
-        $("grant-phone-input").focus();
         return;
       }
 
@@ -3158,7 +3118,7 @@
     $("btn-refresh-free-downloads")?.addEventListener("click", () => {
       refreshFreeDownloadStatsOnly({ silent: false });
     });
-    $("free-downloads-list")?.addEventListener("click", (e) => {
+    $("free-downloads-list")?.addEventListener("click", async (e) => {
       const btn = e.target.closest("[data-free-dl-phone]");
       if (!btn) return;
       const phone = btn.dataset.freeDlPhone || "";
@@ -3166,12 +3126,16 @@
       if (state.activeTab !== "all" && state.activeTab !== "users") {
         switchTab("users");
       }
-      if ($("grant-phone-input")) $("grant-phone-input").value = phone;
-      if ($("grant-amount-input")) {
-        $("grant-amount-input").value = "";
-        $("grant-amount-input").focus();
-      }
-      $("manual-credit-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if ($("user-search-input")) $("user-search-input").value = phone;
+      state.filter = "all";
+      state.query = phone;
+      document.querySelectorAll("#user-filter-pills .filter-pill").forEach((pill) => {
+        pill.classList.toggle("active", pill.dataset.filter === "all");
+      });
+      await loadFilteredUsersOnly();
+      const targetRow = $("users-tbody")?.querySelector(`tr[data-phone="${CSS.escape(phone)}"]`);
+      targetRow?.scrollIntoView({ behavior: "smooth", block: "center" });
+      targetRow?.querySelector(".inline-credit-input")?.focus();
     });
 
     // Admin <-> User Chat modal & alert bindings

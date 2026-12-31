@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Moul&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="./admin.css?v=20261231e" />
+  <link rel="stylesheet" href="./admin.css?v=20261231f" />
 </head>
 
 <body>
@@ -237,38 +237,6 @@
             </button>
           </div>
         </div>
-
-        <!-- Manual Direct Credit Top-up Box -->
-        <form id="manual-credit-form" class="manual-credit-box">
-          <div class="manual-credit-title">💰 ផ្ដល់ Credit ដោយផ្ទាល់តាមលេខទូរស័ព្ទ ឬ ID គណនី</div>
-          <div class="manual-credit-grid">
-            <div class="form-group">
-              <label for="grant-phone-input" class="form-label">លេខទូរស័ព្ទ / Account ID</label>
-              <input type="text" id="grant-phone-input" class="form-control" placeholder="ឧ. 0972002227" required />
-            </div>
-            <div class="form-group">
-              <label for="grant-mode-select" class="form-label">របៀបផ្ដល់</label>
-              <select id="grant-mode-select" class="form-control">
-                <option value="delta">+ បន្ថែម / កាត់ (Delta)</option>
-                <option value="absolute">= កំណត់ចំនួនសរុបថ្មី (Set)</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="grant-amount-input" class="form-label">ចំនួន Credit</label>
-              <input type="number" id="grant-amount-input" class="form-control" value="" placeholder="វាយចំនួន Credit..." min="-1000" max="10000"
-                step="1" required />
-            </div>
-            <div class="form-group">
-              <label for="grant-note-input" class="form-label">កំណត់ចំណាំ (Note)</label>
-              <input type="text" id="grant-note-input" class="form-control" placeholder="ឧ. បន្ថែមជូនអតិថិជន" />
-            </div>
-            <div class="form-group manual-credit-submit">
-              <button type="submit" id="btn-manual-grant" class="btn btn-gold btn-block">
-                <span>⚡ ផ្ដល់ Credit</span>
-              </button>
-            </div>
-          </div>
-        </form>
 
         <!-- Filter Bar -->
         <div class="table-toolbar">
@@ -1003,7 +971,7 @@ export default {
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./admin.js?v=20261231e"></script>
+  <script src="./admin.js?v=20261231f"></script>
 </body>
 
 </html>
