@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Moul&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="./admin.css?v=20261230c" />
+  <link rel="stylesheet" href="./admin.css?v=20261231a" />
 </head>
 
 <body>
@@ -182,7 +182,8 @@
           </div>
         </article>
 
-        <article class="stat-card stat-highlight-free-downloads">
+        <article id="stat-card-free-downloads" class="stat-card stat-highlight-free-downloads" role="button" tabindex="0"
+          title="ចុចដើម្បីមើលបញ្ជីឈ្មោះអ្នកទាញយកឥតគិតថ្លៃ">
           <div class="stat-head">
             <span class="stat-label">ការទាញយកឥតគិតថ្លៃសរុប</span>
             <span class="stat-icon">⬇️</span>
@@ -191,6 +192,7 @@
           <div class="stat-sub">
             លើកចុងក្រោយ៖ <strong id="stat-free-downloads-last">-</strong>
           </div>
+          <div class="stat-sub stat-click-hint">👆 ចុចមើលឈ្មោះអ្នកទាញយក →</div>
         </article>
 
         <article class="stat-card">
@@ -876,6 +878,29 @@ export default {
     </div>
   </div>
 
+  <!-- Free Downloads History Modal (បញ្ជីឈ្មោះអ្នកទាញយកឥតគិតថ្លៃ) -->
+  <div id="free-downloads-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="free-downloads-title">
+    <div class="modal-card free-downloads-modal-card">
+      <div class="receipt-modal-head">
+        <h3 id="free-downloads-title">⬇️ បញ្ជីឈ្មោះអ្នកទាញយកឥតគិតថ្លៃ</h3>
+        <button type="button" id="btn-close-free-downloads-modal" class="btn btn-ghost btn-xs" aria-label="បិទ">✕</button>
+      </div>
+      <div id="free-downloads-summary" class="receipt-meta-grid"></div>
+      <div id="free-downloads-note" class="alert-box info hidden" style="margin-top:0; margin-bottom:10px;"></div>
+      <div class="free-downloads-toolbar">
+        <input type="search" id="free-downloads-search-input" class="form-control"
+          placeholder="🔍 ស្វែងរកតាមឈ្មោះ លេខទូរស័ព្ទ ឬលេខ Order..." />
+        <button type="button" id="btn-refresh-free-downloads" class="btn btn-outline btn-sm">🔄 ទាញថ្មី</button>
+      </div>
+      <div id="free-downloads-list" class="free-downloads-list">
+        <div class="muted">កំពុងទាញបញ្ជីឈ្មោះអ្នកទាញយកឥតគិតថ្លៃ...</div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-free-downloads-close" class="btn btn-ghost btn-sm">បិទ</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Custom Confirm Modal -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal-card">
@@ -891,7 +916,7 @@ export default {
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="./admin.js?v=20261230c"></script>
+  <script src="./admin.js?v=20261231a"></script>
 </body>
 
 </html>

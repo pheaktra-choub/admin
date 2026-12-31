@@ -416,6 +416,76 @@ async function runTests() {
         "Deleted user must not respawn in getAdminUsersSummary from old orders"
       );
       assert.ok(store.getOrder("LBW-DEL-ACCT-1"), "Financial order log must still be preserved");
+
+      // 4f. Free downloads stats & recentFreeDownloads names (including fresh PG sync + enrichment)
+      const incOut = await store.incrementFreeDownloadCount({
+        orderId: "LBW-FREE-TEST-1",
+        phone: "0972002227",
+        name: "សុខ ដារ៉ា",
+        templateId: "ny-royal-01"
+      });
+      assert.strictEqual(incOut.totalFreeDownloads, 1);
+      assert.strictEqual(incOut.recentFreeDownloads.length, 1);
+      assert.strictEqual(incOut.recentFreeDownloads[0].name, "សុខ ដារ៉ា");
+
+      // Simulate main laormen BW app writing newer recentFreeDownloads directly to shared PostgreSQL app_meta
+      await pgPool.query(
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES ('metrics', $1::jsonb, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [
+          JSON.stringify({
+            freeDownloadsCount: 5,
+            lastFreeDownloadAt: "2026-12-31T05:00:00.000Z",
+            lastFreeDownloadOrderId: "LBW-FREE-EXT-2",
+            recentFreeDownloads: [
+              {
+                id: "fd_ext_2",
+                orderId: "LBW-FREE-EXT-2",
+                phone: "012888999",
+                name: "ចាន់ រស្មី",
+                templateId: "ny-lotus-02",
+                downloadedAt: "2026-12-31T05:00:00.000Z"
+              },
+              {
+                id: "fd_ext_1",
+                orderId: "LBW-RECEIPT-ADMIN-1",
+                phone: "0972002227",
+                name: "",
+                templateId: "ny-royal-01",
+                downloadedAt: "2026-12-31T04:55:00.000Z"
+              }
+            ]
+          })
+        ]
+      );
+
+      const freeStatsResp = await fetch(`${baseUrl}/api/admin/downloads/free-stats`, {
+        headers: { "X-Admin-Secret": "admin-secret-test" }
+      }).then((r) => r.json());
+      assert.strictEqual(freeStatsResp.ok, true);
+      assert.strictEqual(freeStatsResp.totalFreeDownloads, 5);
+      assert.strictEqual(freeStatsResp.recentFreeDownloads.length, 2);
+      assert.strictEqual(freeStatsResp.recentFreeDownloads[0].name, "ចាន់ រស្មី");
+      assert.strictEqual(freeStatsResp.recentFreeDownloads[0].phone, "012888999");
+      assert.strictEqual(
+        freeStatsResp.recentFreeDownloads[1].name,
+        "តេស្ត វិក្កយបត្រ",
+        "Missing downloader name should enrich from matching order/account"
+      );
+
+      const panelFreeStats = await fetch(`${baseUrl}/api/admin/panel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Secret": "admin-secret-test" },
+        body: JSON.stringify({ action: "get_free_download_stats" })
+      }).then((r) => r.json());
+      assert.strictEqual(panelFreeStats.ok, true);
+      assert.strictEqual(panelFreeStats.recentFreeDownloads.length, 2);
+
+      assert.ok(adminHtml.includes('id="stat-card-free-downloads"'));
+      assert.ok(adminHtml.includes('id="free-downloads-modal"'));
+      assert.ok(adminJsText.includes("openFreeDownloadsModal"));
+      assert.ok(adminJsText.includes("renderFreeDownloadsModal"));
     }
 
     // 5. Vercel __api_path rewrite + vercel.json + api/index.js check

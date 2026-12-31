@@ -621,7 +621,7 @@ function createAdminController({
     if (typeof store.getFreeDownloadStats === "function") {
       return store.getFreeDownloadStats();
     }
-    return { totalFreeDownloads: 0, freeDownloadsCount: 0, lastFreeDownloadAt: "" };
+    return { totalFreeDownloads: 0, freeDownloadsCount: 0, lastFreeDownloadAt: "", recentFreeDownloads: [] };
   }
 
   async function grantAccountCredits(body = {}) {
@@ -1406,12 +1406,18 @@ function createAdminController({
 
   async function handlePanelAction({ method, action, filter, query, body, pathname }) {
     if (action === "overview" || action === "fetch_overview") {
+      if (!process.env.VERCEL && typeof store.refreshMetaOnly === "function") {
+        await store.refreshMetaOnly();
+      }
       return { statusCode: 200, body: { ok: true, action, ...getOverview(filter, query) } };
     }
     if (action === "get_users") {
       return { statusCode: 200, body: { ok: true, action, ...getUsers(filter, query) } };
     }
     if (action === "get_free_download_stats") {
+      if (!process.env.VERCEL && typeof store.refreshMetaOnly === "function") {
+        await store.refreshMetaOnly();
+      }
       return { statusCode: 200, body: { ok: true, action, ...getFreeDownloadStats() } };
     }
     if (action === "get_settings") {

@@ -44,6 +44,35 @@ function normalizeTelegramContact({ username = "", link = "", telegramId = "", f
   };
 }
 
+function normalizeFreeDownloadEntry(item) {
+  if (!item || typeof item !== "object") return null;
+  const orderId = String(item.orderId || "").trim().slice(0, 80);
+  const phone = normalizeAccountKey(item.phone || "");
+  const name = String(item.name || "").trim().slice(0, 120);
+  const templateId = String(item.templateId || "").trim().slice(0, 80);
+  const downloadedAt = typeof item.downloadedAt === "string" ? item.downloadedAt : "";
+  if (!orderId && !phone && !name && !downloadedAt) return null;
+  return {
+    id: String(item.id || "").trim() || `fd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    orderId,
+    phone,
+    name,
+    templateId,
+    downloadedAt
+  };
+}
+
+function normalizeMetricsPayload(val) {
+  const m = val && typeof val === "object" ? val : {};
+  const rawLogs = Array.isArray(m.recentFreeDownloads) ? m.recentFreeDownloads : [];
+  return {
+    freeDownloadsCount: Math.max(0, Math.round(Number(m.freeDownloadsCount) || 0)),
+    lastFreeDownloadAt: typeof m.lastFreeDownloadAt === "string" ? m.lastFreeDownloadAt : "",
+    ...(m.lastFreeDownloadOrderId ? { lastFreeDownloadOrderId: String(m.lastFreeDownloadOrderId) } : {}),
+    recentFreeDownloads: rawLogs.map(normalizeFreeDownloadEntry).filter(Boolean).slice(0, 200)
+  };
+}
+
 function createEmptyCache() {
   return {
     orders: {},
@@ -56,7 +85,7 @@ function createEmptyCache() {
     webhookLogs: [],
     settings: {},
     workHistory: [],
-    metrics: { freeDownloadsCount: 0, lastFreeDownloadAt: "" }
+    metrics: normalizeMetricsPayload({})
   };
 }
 
@@ -395,6 +424,22 @@ class OrderStore {
     return this._initPromise;
   }
 
+  async refreshMetaOnly() {
+    const metaRes = await this._pool.query("SELECT key, value FROM app_meta");
+    const cache = this._ensureCache();
+    for (const row of metaRes.rows || []) {
+      const val = parseJsonValue(row.value, {});
+      if (row.key === "settings" && val && typeof val === "object") {
+        cache.settings = val;
+      } else if (row.key === "auth_secret" && val && typeof val.secret === "string") {
+        cache.authSecret = val.secret;
+      } else if (row.key === "metrics" && val && typeof val === "object") {
+        cache.metrics = normalizeMetricsPayload(val);
+      }
+    }
+    return cache.metrics;
+  }
+
   async refresh() {
     const nowMs = Date.now();
     await this._pool.query("DELETE FROM auth_sessions WHERE expires_at_ms <= $1", [nowMs]);
@@ -421,11 +466,7 @@ class OrderStore {
       } else if (row.key === "auth_secret" && val && typeof val.secret === "string") {
         nextCache.authSecret = val.secret;
       } else if (row.key === "metrics" && val && typeof val === "object") {
-        nextCache.metrics = {
-          freeDownloadsCount: Math.max(0, Math.round(Number(val.freeDownloadsCount) || 0)),
-          lastFreeDownloadAt: typeof val.lastFreeDownloadAt === "string" ? val.lastFreeDownloadAt : "",
-          ...(val.lastFreeDownloadOrderId ? { lastFreeDownloadOrderId: String(val.lastFreeDownloadOrderId) } : {})
-        };
+        nextCache.metrics = normalizeMetricsPayload(val);
       }
     }
 
@@ -1799,16 +1840,42 @@ class OrderStore {
   }
 
   /**
-   * Return cumulative total free (watermarked preview) image download stats.
+   * Return cumulative total free (watermarked preview) image download stats with enriched downloader names.
    */
   getFreeDownloadStats() {
     const data = this._ensureCache();
-    const m = data.metrics && typeof data.metrics === "object" ? data.metrics : {};
-    const totalFreeDownloads = Math.max(0, Math.round(Number(m.freeDownloadsCount) || 0));
+    const m = normalizeMetricsPayload(data.metrics);
+    const accounts = data.accounts || {};
+    const orders = data.orders || {};
+    const recentFreeDownloads = (Array.isArray(m.recentFreeDownloads) ? m.recentFreeDownloads : []).map((entry) => {
+      const ord = entry.orderId ? orders[entry.orderId] || null : null;
+      const phone = entry.phone || normalizeAccountKey(ord?.customer?.phone || ord?.unlockedByPhone || "");
+      const acc = phone ? accounts[phone] || null : null;
+      const name =
+        entry.name ||
+        String(acc?.name || ord?.customer?.name || ord?.receiptAccountName || "").trim().slice(0, 120);
+      const tg = acc
+        ? normalizeTelegramContact({
+            username: acc.telegramUsername || "",
+            link: acc.telegramLink || "",
+            telegramId: acc.telegramId || "",
+            fallbackRaw: acc.telegram || ""
+          })
+        : null;
+      return {
+        ...entry,
+        phone,
+        name,
+        hasAccount: Boolean(acc),
+        credits: acc ? Math.max(0, Number(acc.credits) || 0) : null,
+        telegram: (tg && tg.telegramUsername) || (acc && acc.telegram) || ""
+      };
+    });
     return {
-      totalFreeDownloads,
-      freeDownloadsCount: totalFreeDownloads,
-      lastFreeDownloadAt: typeof m.lastFreeDownloadAt === "string" ? m.lastFreeDownloadAt : ""
+      totalFreeDownloads: m.freeDownloadsCount,
+      freeDownloadsCount: m.freeDownloadsCount,
+      lastFreeDownloadAt: m.lastFreeDownloadAt,
+      recentFreeDownloads
     };
   }
 
@@ -1978,12 +2045,34 @@ class OrderStore {
         const res = await client.query("SELECT value FROM app_meta WHERE key = 'metrics' FOR UPDATE");
         const current = parseJsonValue(res.rows?.[0]?.value, data.metrics || {});
         const nextCount = Math.max(0, Math.round(Number(current?.freeDownloadsCount) || 0)) + 1;
-        const next = {
+        const cleanOrderId = String(meta?.orderId || "").trim().slice(0, 80);
+        const cleanPhone = normalizeAccountKey(meta?.phone || "");
+        let cleanName = String(meta?.name || "").trim().slice(0, 120);
+        const cleanTemplateId = String(meta?.templateId || "").trim().slice(0, 80);
+        if (!cleanName && cleanPhone) {
+          const accRes = await client.query("SELECT * FROM accounts WHERE account_key = $1", [cleanPhone]);
+          if (accRes.rows && accRes.rows[0] && accRes.rows[0].name) {
+            cleanName = String(accRes.rows[0].name).trim().slice(0, 120);
+          } else if (data.accounts && data.accounts[cleanPhone] && data.accounts[cleanPhone].name) {
+            cleanName = String(data.accounts[cleanPhone].name).trim().slice(0, 120);
+          }
+        }
+        const newLog = normalizeFreeDownloadEntry({
+          id: `fd_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          orderId: cleanOrderId,
+          phone: cleanPhone,
+          name: cleanName,
+          templateId: cleanTemplateId,
+          downloadedAt: nowIso
+        });
+        const prevLogs = Array.isArray(current?.recentFreeDownloads) ? current.recentFreeDownloads : [];
+        const next = normalizeMetricsPayload({
           ...(current && typeof current === "object" ? current : {}),
           freeDownloadsCount: nextCount,
           lastFreeDownloadAt: nowIso,
-          ...(meta && meta.orderId ? { lastFreeDownloadOrderId: String(meta.orderId).trim() } : {})
-        };
+          ...(cleanOrderId ? { lastFreeDownloadOrderId: cleanOrderId } : {}),
+          recentFreeDownloads: newLog ? [newLog, ...prevLogs].slice(0, 200) : prevLogs
+        });
         await client.query(
           `INSERT INTO app_meta (key, value, updated_at)
            VALUES ('metrics', $1::jsonb, NOW())
@@ -1999,7 +2088,8 @@ class OrderStore {
       return {
         totalFreeDownloads: nextMetrics.freeDownloadsCount,
         freeDownloadsCount: nextMetrics.freeDownloadsCount,
-        lastFreeDownloadAt: nextMetrics.lastFreeDownloadAt
+        lastFreeDownloadAt: nextMetrics.lastFreeDownloadAt,
+        recentFreeDownloads: nextMetrics.recentFreeDownloads
       };
     });
   }

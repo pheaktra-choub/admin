@@ -44,7 +44,8 @@
     dismissedAlertOrderId: "",
     latestPendingReceiptOrderId: "",
     activeReceiptOrderId: "",
-    activeCreditOrderId: ""
+    activeCreditOrderId: "",
+    freeDownloadsModalQuery: ""
   };
 
   const $ = (id) => document.getElementById(id);
@@ -483,7 +484,10 @@
       if (freeStatsData && freeStatsData.ok) {
         state.freeDownloadStats = {
           totalFreeDownloads: Number(freeStatsData.totalFreeDownloads ?? freeStatsData.freeDownloadsCount) || 0,
-          lastFreeDownloadAt: freeStatsData.lastFreeDownloadAt || ""
+          lastFreeDownloadAt: freeStatsData.lastFreeDownloadAt || "",
+          recentFreeDownloads: Array.isArray(freeStatsData.recentFreeDownloads)
+            ? freeStatsData.recentFreeDownloads
+            : []
         };
       }
       state.allUsersCache = Array.isArray(data.users) ? data.users : [];
@@ -540,6 +544,9 @@
       }
 
       renderStats();
+      if ($("free-downloads-modal") && !$("free-downloads-modal").classList.contains("hidden")) {
+        renderFreeDownloadsModal();
+      }
       renderReceiptNotifications();
       renderFilterCounts();
       renderUsersTableSafely();
@@ -1490,6 +1497,179 @@
     }
   }
 
+  function closeFreeDownloadsModal() {
+    $("free-downloads-modal")?.classList.add("hidden");
+  }
+
+  function renderFreeDownloadsModal() {
+    const summaryEl = $("free-downloads-summary");
+    const noteEl = $("free-downloads-note");
+    const listEl = $("free-downloads-list");
+    if (!listEl) return;
+
+    const freeStats = state.freeDownloadStats || {};
+    const total = Math.max(
+      0,
+      Number(freeStats.totalFreeDownloads ?? state.stats?.totalFreeDownloads ?? 0) || 0
+    );
+    const lastAt = freeStats.lastFreeDownloadAt || state.stats?.lastFreeDownloadAt || "";
+    const logs = Array.isArray(freeStats.recentFreeDownloads) ? freeStats.recentFreeDownloads : [];
+
+    const uniqueKeys = new Set();
+    logs.forEach((entry) => {
+      if (!entry) return;
+      const key =
+        String(entry.phone || "").trim() ||
+        String(entry.name || "").trim().toLowerCase() ||
+        String(entry.orderId || "").trim();
+      if (key) uniqueKeys.add(key);
+    });
+
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div><span>ទាញយកឥតគិតថ្លៃសរុប</span><strong>⬇️ ${total.toLocaleString()} ដង</strong></div>
+        <div><span>កំណត់ត្រាឈ្មោះថ្មីៗ</span><strong>📋 ${logs.length.toLocaleString()} ដង</strong></div>
+        <div><span>ឈ្មោះ / គណនីខុសៗគ្នា</span><strong>👥 ${uniqueKeys.size.toLocaleString()} នាក់</strong></div>
+        <div><span>លើកចុងក្រោយ</span><strong>🕒 ${escapeHtml(lastAt ? formatRelativeTime(lastAt) : "-")}</strong></div>
+      `;
+    }
+
+    if (noteEl) {
+      if (total > logs.length) {
+        const missingCount = total - logs.length;
+        noteEl.textContent = `ℹ️ មានការទាញយកចំនួន ${missingCount.toLocaleString()} ដងមុនពេលបន្ថែមមុខងារកត់ត្រាឈ្មោះ (រាប់តែចំនួនសរុប)។ ចាប់ពីពេលនេះទៅ រាល់ការទាញយកឥតគិតថ្លៃថ្មីៗនឹងកត់ត្រាឈ្មោះនៅខាងក្រោមនេះ។`;
+        noteEl.classList.remove("hidden");
+      } else {
+        noteEl.classList.add("hidden");
+      }
+    }
+
+    const q = String(state.freeDownloadsModalQuery || "").trim().toLowerCase();
+    const filtered = logs.filter((entry) => {
+      if (!entry) return false;
+      if (!q) return true;
+      const acc = entry.phone ? findUserByPhoneOrAccount(entry.phone) : null;
+      const haystack = [
+        entry.name,
+        acc?.name,
+        entry.phone,
+        entry.orderId,
+        entry.templateId,
+        entry.telegram,
+        acc?.telegramUsername,
+        acc?.telegram
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+
+    if (!logs.length) {
+      listEl.innerHTML = `<div class="muted">មិនទាន់មានកំណត់ត្រាឈ្មោះអ្នកទាញយកឥតគិតថ្លៃនៅឡើយទេ។ រាល់ពេលអតិថិជនចុចទាញយករូបភាពសាកល្បងថ្មី ឈ្មោះនឹងបង្ហាញនៅទីនេះដោយស្វ័យប្រវត្តិ។</div>`;
+      return;
+    }
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="muted">មិនមានឈ្មោះ ឬទិន្នន័យត្រូវនឹងពាក្យស្វែងរក "${escapeHtml(state.freeDownloadsModalQuery)}" ទេ។</div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered
+      .map((entry, idx) => {
+        const phone = String(entry.phone || "").trim();
+        const acc = phone ? findUserByPhoneOrAccount(phone) : null;
+        const rawName = String(entry.name || acc?.name || "").trim();
+        const hasName = Boolean(rawName);
+        const displayName = hasName ? rawName : "ភ្ញៀវ (មិនទាន់បញ្ចូលឈ្មោះ)";
+        const tg = String(entry.telegram || acc?.telegramUsername || acc?.telegram || "").trim();
+        const creditsVal =
+          entry.credits !== null && entry.credits !== undefined
+            ? Number(entry.credits)
+            : acc
+              ? Number(acc.credits)
+              : null;
+        const creditBadge =
+          creditsVal !== null && Number.isFinite(creditsVal)
+            ? `<span class="credit-balance-pill">💎 ${creditsVal} Credit</span>`
+            : "";
+        const guestBadge = !hasName ? `<span class="badge badge-free">Guest</span>` : "";
+
+        const metaBits = [
+          phone ? `📞 ${escapeHtml(phone)}` : "📞 គ្មានលេខទូរស័ព្ទ",
+          tg ? `✈️ ${escapeHtml(tg)}` : "",
+          entry.orderId ? `🪪 Order: ${escapeHtml(entry.orderId)}` : "",
+          entry.templateId ? `🎨 គំរូ: ${escapeHtml(entry.templateId)}` : ""
+        ].filter(Boolean);
+
+        const parsedMs = entry.downloadedAt ? Date.parse(entry.downloadedAt) : NaN;
+        const relTime = entry.downloadedAt ? formatRelativeTime(entry.downloadedAt) : "-";
+        const exactTime = Number.isFinite(parsedMs) ? new Date(parsedMs).toLocaleString() : "";
+
+        return `
+          <div class="free-download-item">
+            <div class="free-download-main">
+              <div class="free-download-title-row">
+                <span class="free-download-index">#${idx + 1}</span>
+                <span class="free-download-name${hasName ? "" : " is-guest"}">${escapeHtml(displayName)}</span>
+                ${guestBadge}
+                ${creditBadge}
+              </div>
+              <div class="free-download-meta">
+                ${metaBits.map((bit) => `<span>${bit}</span>`).join("")}
+              </div>
+            </div>
+            <div class="free-download-side">
+              <div class="free-download-time">${escapeHtml(relTime)}</div>
+              ${exactTime ? `<div class="free-download-exact-time">${escapeHtml(exactTime)}</div>` : ""}
+              ${
+                phone
+                  ? `<button type="button" class="btn btn-outline btn-xs free-dl-grant-btn" data-free-dl-phone="${escapeHtml(phone)}">⚡ ផ្ដល់ Credit</button>`
+                  : ""
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function refreshFreeDownloadStatsOnly({ silent = false } = {}) {
+    const refreshBtn = $("btn-refresh-free-downloads");
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+      const freeStatsData = await apiRequest("/api/admin/downloads/free-stats");
+      if (freeStatsData && freeStatsData.ok) {
+        state.freeDownloadStats = {
+          totalFreeDownloads: Number(freeStatsData.totalFreeDownloads ?? freeStatsData.freeDownloadsCount) || 0,
+          lastFreeDownloadAt: freeStatsData.lastFreeDownloadAt || "",
+          recentFreeDownloads: Array.isArray(freeStatsData.recentFreeDownloads)
+            ? freeStatsData.recentFreeDownloads
+            : []
+        };
+      }
+      renderStats();
+      renderFreeDownloadsModal();
+    } catch (err) {
+      if (!silent && err.status !== 401) {
+        showToast(`❌ ទាញបញ្ជីអ្នកទាញយកឥតគិតថ្លៃបរាជ័យ៖ ${err.message}`, "error");
+      }
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
+  async function openFreeDownloadsModal() {
+    const modal = $("free-downloads-modal");
+    if (!modal) return;
+    state.freeDownloadsModalQuery = "";
+    const searchInput = $("free-downloads-search-input");
+    if (searchInput) searchInput.value = "";
+    modal.classList.remove("hidden");
+    renderFreeDownloadsModal();
+    await refreshFreeDownloadStatsOnly({ silent: false });
+  }
+
   // ==================== ACTIONS ====================
   async function grantCredits({
     phone,
@@ -1820,6 +2000,19 @@
         }
       });
     });
+
+    const freeDownloadsCard = $("stat-card-free-downloads");
+    if (freeDownloadsCard) {
+      freeDownloadsCard.addEventListener("click", () => {
+        openFreeDownloadsModal();
+      });
+      freeDownloadsCard.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openFreeDownloadsModal();
+        }
+      });
+    }
 
     // User filters & search
     document.querySelectorAll("#user-filter-pills .filter-pill").forEach((btn) => {
@@ -2389,6 +2582,35 @@
       if (e.target === $("credit-ledger-modal")) closeCreditLedgerModal();
     });
 
+    // Free Downloads modal bindings
+    $("btn-close-free-downloads-modal")?.addEventListener("click", closeFreeDownloadsModal);
+    $("btn-free-downloads-close")?.addEventListener("click", closeFreeDownloadsModal);
+    $("free-downloads-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("free-downloads-modal")) closeFreeDownloadsModal();
+    });
+    $("free-downloads-search-input")?.addEventListener("input", (e) => {
+      state.freeDownloadsModalQuery = e.target.value;
+      renderFreeDownloadsModal();
+    });
+    $("btn-refresh-free-downloads")?.addEventListener("click", () => {
+      refreshFreeDownloadStatsOnly({ silent: false });
+    });
+    $("free-downloads-list")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-free-dl-phone]");
+      if (!btn) return;
+      const phone = btn.dataset.freeDlPhone || "";
+      closeFreeDownloadsModal();
+      if (state.activeTab !== "all" && state.activeTab !== "users") {
+        switchTab("users");
+      }
+      if ($("grant-phone-input")) $("grant-phone-input").value = phone;
+      if ($("grant-amount-input")) {
+        $("grant-amount-input").value = "";
+        $("grant-amount-input").focus();
+      }
+      $("manual-credit-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+
     // Receipt Viewer modal bindings + Inline Receipt Credit Grant
     $("btn-close-receipt-modal")?.addEventListener("click", closeReceiptModal);
     $("btn-receipt-close")?.addEventListener("click", closeReceiptModal);
@@ -2468,6 +2690,19 @@
     $("btn-confirm-ok").addEventListener("click", () => closeConfirm(true));
     $("confirm-modal").addEventListener("click", (e) => {
       if (e.target === $("confirm-modal")) closeConfirm(false);
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if ($("free-downloads-modal") && !$("free-downloads-modal").classList.contains("hidden")) {
+        closeFreeDownloadsModal();
+      } else if ($("credit-ledger-modal") && !$("credit-ledger-modal").classList.contains("hidden")) {
+        closeCreditLedgerModal();
+      } else if ($("order-credit-modal") && !$("order-credit-modal").classList.contains("hidden")) {
+        closeOrderCreditModal();
+      } else if ($("receipt-modal") && !$("receipt-modal").classList.contains("hidden")) {
+        closeReceiptModal();
+      }
     });
 
     document.addEventListener("visibilitychange", () => {

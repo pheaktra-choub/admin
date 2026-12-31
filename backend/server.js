@@ -451,6 +451,9 @@ function createAdminServer(options = {}) {
 
       if ((req.method === "GET" || req.method === "POST") && pathname === "/api/admin/overview") {
         if (!requireAdmin(req, res, config, corsOrigin)) return;
+        if (!process.env.VERCEL && store && typeof store.refreshMetaOnly === "function") {
+          await store.refreshMetaOnly();
+        }
         const body = req.method === "POST" ? await parseJsonBody(req) : {};
         const filterVal = String(body.filter || urlObj.searchParams.get("filter") || "all").trim();
         const qVal = String(body.q || urlObj.searchParams.get("q") || "").trim();
@@ -469,6 +472,9 @@ function createAdminServer(options = {}) {
 
       if ((req.method === "GET" || req.method === "POST") && pathname === "/api/admin/downloads/free-stats") {
         if (!requireAdmin(req, res, config, corsOrigin)) return;
+        if (!process.env.VERCEL && store && typeof store.refreshMetaOnly === "function") {
+          await store.refreshMetaOnly();
+        }
         const freeStats = adminController.getFreeDownloadStats();
         sendJson(res, 200, { ok: true, ...freeStats }, corsOrigin);
         return;
